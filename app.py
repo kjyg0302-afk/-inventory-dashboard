@@ -39,7 +39,7 @@ import tabs.inbound
 import tabs.inspection
 import tabs.procurement
 import tabs.warehouse
-import tabs.ideas
+from tabs import ideas as ideas_tab
 from rendering import (
     render_pending_request_row,
     render_in_transit_request_row,
@@ -100,7 +100,7 @@ TAB_DEFS = [
     ("total", ":material/inventory: 지바이크 전체 재고"),
     ("ideas", ":material/lightbulb: 개발 아이디어"),
 ]
-tabs.ideas.MENU_LABELS = [label for key, label in TAB_DEFS if key != "ideas"]
+ideas_tab.MENU_LABELS = [label for key, label in TAB_DEFS if key != "ideas"]
 
 
 
@@ -594,7 +594,7 @@ _TAB_RENDERERS = {
     "inbound": tabs.inbound.render,
     "inspection": tabs.inspection.render,
     "warehouse": tabs.warehouse.render,
-    "ideas": tabs.ideas.render,
+    "ideas": ideas_tab.render,
 }
 # 탭마다 다른 key의 컨테이너에 그린다. Streamlit은 새 화면이 다 그려질 때까지 같은 자리의 이전 내용을
 # 흐리게 남겨 두는데, 컨테이너가 바뀌면 이전 탭 내용(예: 개요 그래프)이 바로 사라진다.

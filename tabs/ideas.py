@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from formatting import KST
-from ideas import (
+from dev_ideas import (
     CATEGORIES, OPEN_STATUSES, PRIORITIES, STATUSES,
     create_idea, delete_idea, ideas_xlsx, list_ideas, update_idea, vote_idea,
 )
