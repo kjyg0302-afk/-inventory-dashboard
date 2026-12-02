@@ -397,6 +397,24 @@ create table if not exists inspection_photos (
 );
 create index if not exists idx_inspection_photos_inspection on inspection_photos (inspection_id);
 
+-- 개발 아이디어·개선 요청 게시판 (2026-12-02). 누구나 등록, 상태·답변은 관리자.
+create table if not exists dev_ideas (
+    id bigserial primary key,
+    title text not null,
+    body text,
+    category text not null default '기능 아이디어',   -- 기능 아이디어 / 개선 요청 / 버그·오류 / 데이터 문의
+    priority text not null default '보통',           -- 높음 / 보통 / 낮음
+    status text not null default '접수',             -- 접수 / 검토중 / 진행중 / 완료 / 보류
+    related text,                                    -- 관련 화면(메뉴 이름)
+    author text,
+    admin_note text,                                 -- 관리자 답변·진행 메모
+    votes integer not null default 0,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    done_at timestamptz
+);
+create index if not exists idx_dev_ideas_status on dev_ideas (status, created_at desc);
+
 -- 보안 (2026-11-04): public 스키마의 모든 표에 RLS를 켠다. Supabase 공개 키(anon/authenticated)로
 -- 들어오는 REST 접근은 정책이 없어 전부 막히고, 앱은 postgres(RLS 우회)로 접속해 영향 없다.
 -- readonly_viewer는 SELECT 권한이 있는 표만 읽기 정책으로 그대로 읽는다.
