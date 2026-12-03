@@ -44,7 +44,8 @@ def main():
     if not path:
         folder, prefix = source()
         files = [os.path.join(folder, f) for f in os.listdir(folder)
-                 if f.lower().endswith(".xlsx") and "E2E" in f and f.startswith(prefix) and not f.startswith("~$")]
+                 if f.lower().endswith(".xlsx") and "E2E" in f and f.startswith(prefix)
+                 and not f.startswith("~$") and "백업" not in f]  # 구매팀이 옆에 두는 수정전백업 파일 제외
         if not files:
             print(f"{folder} 폴더에 E2E 엑셀 파일이 없어요.")
             return
