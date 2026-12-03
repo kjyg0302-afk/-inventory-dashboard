@@ -41,36 +41,42 @@ def render_pending_request_row(r, data, my_name, key_prefix=""):
         )
         if send_qty < req_qty:
             st.caption(f"요청 {req_qty}개 중 {int(send_qty)}개만 보내요. 요청한 캠프에 조정된 수량으로 알림이 가요.")
+
+        # 물류창고(박스히어로에서 별도 관리)·본사 재고는 이 앱의 캠프 재고 데이터에 없어서 가용재고 검증을 건너뛴다.
+        short = False
+        if r["from_camp"] not in NO_STOCK_ACCOUNTS:
+            item = find_item_by_code(data, r["item_code"])
+            current_qty = item["x"].get(r["from_camp"], [0, 0])[0] if item else 0
+            req_df_all = list_transfer_requests(r["item_code"])
+            already_out = int(
+                req_df_all[
+                    (req_df_all["status"] == "in_transit") & (req_df_all["from_camp"] == r["from_camp"])
+                ]["qty"].sum()
+            )
+            available = current_qty - already_out
+            short = available < send_qty
+        override = False
+        if short:
+            # 앱 재고(마지막 업로드 기준)와 실물이 다를 수 있다 — 실물이 있으면 확인 후 승인할 수 있게 한다.
+            st.warning(
+                f"앱 재고로는 {r['from_camp']} 가용재고가 부족해요. (가용 {available}개, 보낼 수량 {int(send_qty)}개)",
+                icon=":material/warning:",
+            )
+            override = st.checkbox(
+                "실물은 있어요 (앱 재고와 달라요)", key=f"{key_prefix}approve_override_{r['id']}",
+                help="체크하고 승인하면 승인자 옆에 '실물확인'이 기록돼요. 입고완료 때 보내는 캠프 재고는 있는 만큼만 빠져요.",
+            )
         if st.button("승인 확정", key=f"{key_prefix}approve_{r['id']}", type="primary"):
             if not my_name.strip():
                 st.error("내 이름을 먼저 입력해주세요.", icon=":material/error:")
-            elif r["from_camp"] in NO_STOCK_ACCOUNTS:
-                # 물류창고(박스히어로에서 별도 관리)·본사 재고는 이 앱의 캠프 재고 데이터에 없어서
-                # 가용재고 검증을 건너뛴다.
-                approve_transfer_request(r["id"], my_name.strip(), send_qty)
+            elif short and not override:
+                st.error("실물이 있으면 '실물은 있어요'에 체크한 뒤 승인해 주세요.", icon=":material/error:")
+            else:
+                approved_by = my_name.strip() + (" (앱재고 부족·실물확인)" if short else "")
+                approve_transfer_request(r["id"], approved_by, send_qty)
                 list_transfer_requests.clear()
                 list_all_transfer_requests.clear()
                 st.rerun()
-            else:
-                item = find_item_by_code(data, r["item_code"])
-                current_qty = item["x"].get(r["from_camp"], [0, 0])[0] if item else 0
-                req_df_all = list_transfer_requests(r["item_code"])
-                already_out = int(
-                    req_df_all[
-                        (req_df_all["status"] == "in_transit") & (req_df_all["from_camp"] == r["from_camp"])
-                    ]["qty"].sum()
-                )
-                available = current_qty - already_out
-                if available < send_qty:
-                    st.error(
-                        f"{r['from_camp']}의 가용재고가 부족합니다. (가용 {available}개, 보낼 수량 {int(send_qty)}개)",
-                        icon=":material/error:",
-                    )
-                else:
-                    approve_transfer_request(r["id"], my_name.strip(), send_qty)
-                    list_transfer_requests.clear()
-                    list_all_transfer_requests.clear()
-                    st.rerun()
     with c3.popover("거절"):
         reason = st.text_input("거절 사유", key=f"{key_prefix}reject_reason_{r['id']}")
         if st.button("거절 확정", key=f"{key_prefix}reject_{r['id']}", type="primary"):
