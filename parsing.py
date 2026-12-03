@@ -180,7 +180,7 @@ def _load_clean_usage_rows(file, extra_cols=()) -> pd.DataFrame:
     년도/월/해당주는 정비완료일에서 직접 계산한다 (해당주 = 일요일 시작 주차). 예전 통합 파일은
     이 세 열을 정비완료일 수식으로 따로 넣어 썼지만, 캠프별 원본 추출 파일에는 없기 때문.
     정비완료 열이 없는 파일만 기존 세 열을 그대로 쓴다."""
-    wanted = set(_RAW_USAGE_REQUIRED + _RAW_DATE_COLS + ["정비완료"] + list(extra_cols))
+    wanted = set(_RAW_USAGE_REQUIRED + _RAW_DATE_COLS + ["정비완료", "고객분류"] + list(extra_cols))
     try:
         df = pd.read_excel(file, usecols=lambda c: c in wanted, engine="calamine")
     except Exception:
@@ -203,6 +203,9 @@ def _load_clean_usage_rows(file, extra_cols=()) -> pd.DataFrame:
 
     # 부품번호가 없는 행(공임 등 재고와 무관한 항목)은 제외
     df = df[df["부품번호"].notna() & (df["부품번호"].astype(str).str.strip() != "")].copy()
+    # 캠프 간 재고이관(고객분류 '재고이관')은 부품을 옮긴 것이지 소진한 게 아니라서 사용량에서 뺀다.
+    if "고객분류" in df.columns:
+        df = df[df["고객분류"].astype(str).str.strip() != "재고이관"]
     # 출고완료/정비완료/외주만 실제 '사용'으로 집계 (정비중/접수/취소는 아직 소진된 재고가 아님).
     # 부품번호가 있는 행은 상태와 무관하게 거의 전부 정비완료 날짜가 찍혀 있어서
     # 날짜 유무만으로는 구분이 안 되고, 상태값 자체로 걸러야 한다.
