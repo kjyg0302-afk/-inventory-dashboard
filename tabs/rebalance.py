@@ -1,26 +1,31 @@
 """재고이관(캠프<>캠프) 탭."""
 
+import io
 from datetime import timedelta
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
 from auth import NO_STOCK_ACCOUNTS
 from formatting import (
+    ACCENT,
     ACCENT_2,
+    CHART_GRID,
     CHART_MUTED,
     fmt_int,
     fmt_request_timeline,
     fmt_transfer_qty,
-    render_group_bars,
     render_trend_chart,
 )
 from reject_analysis import (
     BEFORE_WEEKS,
     build_tracking,
+    build_weekly_matrix,
     camp_decision_stats,
     load_decided_requests,
     load_rejections,
+    week_end_stock,
     week_start_of,
 )
 from procurement import incoming_for_sku, load_purchase_lines
@@ -69,7 +74,7 @@ def _render_reject_analysis(data):
         code = str(it["c"]).strip().upper()
         for camp, (q, _a) in it.get("x", {}).items():
             stock[(camp, code)] = q
-    track, weekly, last_wk = build_tracking(rej, lambda camp, code: stock.get((camp, code), 0))
+    track, weekly, last_wk, stock_hist = build_tracking(rej, lambda camp, code: stock.get((camp, code), 0))
 
     st.markdown("**거절 품목 사용량 추적 (거절한 캠프 기준)**")
     if last_wk is not None:
@@ -83,7 +88,10 @@ def _render_reject_analysis(data):
         hide_index=True,
         column_config={
             "거절 수량": st.column_config.NumberColumn(format="%,d개"),
+            "거절일 재고": st.column_config.NumberColumn(format="%,d개"),
+            "재고 기준일": st.column_config.DateColumn(format="MM/DD"),
             "현재 보유": st.column_config.NumberColumn(format="%,d개"),
+            "재고 변화": st.column_config.NumberColumn(format="%+,d개"),
             "거절 전 주평균": st.column_config.NumberColumn(format="%.1f개/주"),
             "거절 후 주평균": st.column_config.NumberColumn(format="%.1f개/주"),
             "거절 후 누적 사용": st.column_config.NumberColumn(format="%,d개"),
@@ -91,30 +99,94 @@ def _render_reject_analysis(data):
     )
     st.caption(
         "\"거절 후 데이터 주수\"가 0이면 아직 거절 이후 사용량이 안 올라온 거예요. "
-        "보유 재고는 많은데 거절 전·후 사용량이 거의 없다면, 쓰지 않는 재고를 쥐고 거절한 경우일 수 있어요."
+        "보유 재고는 많은데 거절 전·후 사용량이 거의 없다면, 쓰지 않는 재고를 쥐고 거절한 경우일 수 있어요. "
+        "거절일 재고는 거절일 당일 또는 그 전 마지막 주간 재고 기록(재고 기준일) 수량이에요."
     )
+
+    _render_weekly_matrix(track, weekly, last_wk, stock_hist)
 
     labels = {f"{r['거절한 캠프']} · {r['품목명']} ({r['SKU']})": r for _, r in track.iterrows()}
     picked = labels[st.selectbox("주간 사용량을 볼 품목", list(labels.keys()), key="reject_track_pick")]
     w0 = week_start_of(picked["최초 거절일"])
-    end = max(last_wk or w0, w0)
+    stock_dates = stock_hist[0]
+    last_stock_wk = week_start_of(stock_dates[-1] - timedelta(days=1)) if stock_dates else w0
+    end = max(last_wk or w0, w0, last_stock_wk)
     weeks = [w0 - timedelta(weeks=BEFORE_WEEKS) + timedelta(weeks=i)
              for i in range((end - w0).days // 7 + BEFORE_WEEKS + 1)]
     s = weekly[(weekly["camp"] == picked["거절한 캠프"]) & (weekly["code"] == picked["SKU"])]
     qty_by_week = dict(zip(s["week_start"], s["qty"]))
     chart_df = pd.DataFrame({
         "주": [f"{w:%m/%d}주" for w in weeks],
-        "사용량": [qty_by_week.get(w, 0) for w in weeks],
+        "사용량": [qty_by_week.get(w, 0) if last_wk and w <= last_wk else None for w in weeks],
         "구간": ["거절 전" if w < w0 else "거절 후" for w in weeks],
+        "주말 재고": [week_end_stock(stock_hist, picked["거절한 캠프"], picked["SKU"], w) for w in weeks],
     })
-    st.altair_chart(
-        render_group_bars(chart_df, "주", "사용량", "구간", {"거절 전": CHART_MUTED, "거절 후": ACCENT_2}),
-        width="stretch",
-    )
+    layered = _usage_stock_chart(chart_df)
+    st.altair_chart(layered, width="stretch")
     st.caption(
+        f"막대 = 주간 사용량 (왼쪽 축), 파란 선 = 주말 재고 (오른쪽 축) · "
         f"{picked['거절한 캠프']}에서 {picked['최초 거절일']}에 처음 거절 (요청한 캠프: {picked['요청한 캠프']}) · "
+        f"거절일 재고 {fmt_int(picked['거절일 재고']) if pd.notna(picked['거절일 재고']) else '-'}개 → "
         f"현재 보유 {int(picked['현재 보유']):,}개"
         + (f" · 최근 거절 사유: {picked['최근 거절 사유']}" if picked["최근 거절 사유"] else "")
+    )
+
+
+def _usage_stock_chart(chart_df):
+    """주간 사용량 막대(거절 전/후 색 구분, 왼쪽 축) + 주말 재고 선(오른쪽 축)."""
+    axis = dict(labelFontSize=11, domain=False, ticks=False)
+    order = list(chart_df["주"])
+    x = alt.X("주:O", sort=order, title=None, axis=alt.Axis(grid=False, labelAngle=-45, labelColor=CHART_MUTED, **axis))
+    bars = alt.Chart(chart_df).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
+        x=x,
+        y=alt.Y("사용량:Q", title=None, axis=alt.Axis(gridColor=CHART_GRID, tickCount=4, labelColor=CHART_MUTED, **axis)),
+        color=alt.Color("구간:N", scale=alt.Scale(domain=["거절 전", "거절 후"], range=[CHART_MUTED, ACCENT_2]),
+                        legend=alt.Legend(title=None, orient="top", labelColor=CHART_MUTED)),
+        tooltip=[alt.Tooltip("주:O"), alt.Tooltip("구간:N"), alt.Tooltip("사용량:Q", format=",.0f")],
+    )
+    line = alt.Chart(chart_df.dropna(subset=["주말 재고"])).mark_line(point=True, color=ACCENT, strokeWidth=2).encode(
+        x=x,
+        y=alt.Y("주말 재고:Q", title=None, axis=alt.Axis(orient="right", grid=False, tickCount=4, labelColor=ACCENT, **axis)),
+        tooltip=[alt.Tooltip("주:O"), alt.Tooltip("주말 재고:Q", format=",.0f")],
+    )
+    return (
+        alt.layer(bars, line)
+        .resolve_scale(y="independent")
+        .properties(height=240)
+        .configure_view(strokeWidth=0)
+        .configure(background="transparent")
+    )
+
+
+def _render_weekly_matrix(track, weekly, last_wk, stock_hist):
+    """거절 품목별 주차별 사용량·주말 재고 추적표 + 엑셀."""
+    matrix, weeks = build_weekly_matrix(track, weekly, last_wk, stock_hist)
+    if matrix.empty:
+        return
+    st.markdown("**주차별 사용량·재고 추적표 (최초 거절 주부터)**")
+    cfg = {
+        "최초 거절일": st.column_config.DateColumn(format="YYYY-MM-DD"),
+        "거절 수량": st.column_config.NumberColumn(format="%,d"),
+        "거절일 재고": st.column_config.NumberColumn(format="%,d"),
+        "현재 보유": st.column_config.NumberColumn(format="%,d"),
+    }
+    for w in weeks:
+        cfg[f"{w:%m/%d}주 사용"] = st.column_config.NumberColumn(format="%,d")
+        cfg[f"{w:%m/%d}주 재고"] = st.column_config.NumberColumn(format="%,d")
+    st.dataframe(matrix, hide_index=True, column_config=cfg)
+    st.caption(
+        "주는 일요일~토요일이에요. \"사용\"은 그 주 정비 사용량, \"재고\"는 그 주말 기준 캠프 재고(주간 재고 기록)예요. "
+        "최초 거절 전 주는 빈칸이고, 사용량 엑셀이 아직 안 올라온 주는 사용만 빈칸이에요."
+    )
+    out = io.BytesIO()
+    matrix.to_excel(out, index=False, sheet_name="거절 후 주차별 추적")
+    st.download_button(
+        "엑셀 다운로드",
+        out.getvalue(),
+        file_name="재고이관_거절후_주차별_사용량_재고.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        icon=":material/download:",
+        key="reject_matrix_download",
     )
 
 

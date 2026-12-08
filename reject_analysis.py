@@ -4,8 +4,13 @@
 따라가고, 비교용으로 거절 전 8주 주평균과 현재 보유 재고를 같이 본다 — 재고는 있는데 안 쓰면서
 거절했다면 재고를 쥐고 있는 것.
 
-사용량 주차(해당주)는 일요일 시작 주차라서 날짜에서 바로 계산한다 (formatting.weeknum)."""
+사용량 주차(해당주)는 일요일 시작 주차라서 날짜에서 바로 계산한다 (formatting.weeknum).
 
+재고 이력은 주간 재고 금액 기록(inventory_value_snapshots, source='camp')을 쓴다. 한 주에 한 번,
+그 주에 마지막으로 갱신된 날짜(snapshot_date)의 수량이 남고, 재고 0인 품목은 행을 저장하지 않으므로
+기록이 있는 날짜에 행이 없으면 0개다."""
+
+from bisect import bisect_right
 from datetime import timedelta
 
 import pandas as pd
@@ -96,6 +101,49 @@ def latest_usage_week():
     return None if r.empty else week_start(int(r.iloc[0]["year"]), int(r.iloc[0]["week"]))
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def load_stock_snapshots(camps, codes):
+    """캠프 재고 주간 기록. (기록 날짜 목록 오름차순, {(캠프, 품목코드 대문자, 날짜): 수량})."""
+    conn = get_db_connection()
+    dates = conn.query(
+        "select distinct snapshot_date from inventory_value_snapshots where source = 'camp' order by 1",
+        ttl=0,
+    )
+    dates = [pd.Timestamp(d).date() for d in dates["snapshot_date"]]
+    if not camps or not codes:
+        return dates, {}
+    df = conn.query(
+        """
+        select camp, upper(item_code) as code, snapshot_date, sum(qty) as qty
+        from inventory_value_snapshots
+        where source = 'camp' and camp = any(:camps) and upper(item_code) = any(:codes)
+        group by camp, upper(item_code), snapshot_date
+        """,
+        params={"camps": list(camps), "codes": list(codes)},
+        ttl=0,
+    )
+    snap = {
+        (c, k, pd.Timestamp(d).date()): float(q)
+        for c, k, d, q in zip(df["camp"], df["code"], df["snapshot_date"], df["qty"])
+    }
+    return dates, snap
+
+
+def stock_at(stock, camp, code, d):
+    """d 날짜(포함) 이전 마지막 재고 기록의 (수량, 기록 날짜). 그 전 기록이 없으면 (None, None)."""
+    dates, snap = stock
+    i = bisect_right(dates, d) - 1
+    if i < 0:
+        return None, None
+    return snap.get((camp, code, dates[i]), 0), dates[i]
+
+
+def week_end_stock(stock, camp, code, ws):
+    """사용량 주(일~토, ws 시작)의 주말 재고: ws 다음날~다음 주 일요일 사이 마지막 기록. 없으면 None."""
+    qty, d = stock_at(stock, camp, code, ws + timedelta(days=7))
+    return qty if d is not None and d > ws else None
+
+
 def build_tracking(rej, stock_lookup):
     """(거절한 캠프, 품목) 쌍별 추적 표와 주간 사용량 원본을 만든다.
     stock_lookup(camp, code_upper) -> 현재 보유 수량"""
@@ -116,7 +164,9 @@ def build_tracking(rej, stock_lookup):
             last_reason=("reject_reason", lambda s: next((x for x in reversed(list(s)) if pd.notna(x)), None)),
         )
     )
-    weekly = load_weekly_usage(tuple(sorted(pairs["from_camp"].unique())), tuple(sorted(pairs["code"].unique())))
+    camps, codes = tuple(sorted(pairs["from_camp"].unique())), tuple(sorted(pairs["code"].unique()))
+    weekly = load_weekly_usage(camps, codes)
+    stock = load_stock_snapshots(camps, codes)
     last_wk = latest_usage_week()
 
     rows = []
@@ -126,6 +176,8 @@ def build_tracking(rej, stock_lookup):
         before = series[(series["week_start"] < w0) & (series["week_start"] >= w0 - timedelta(weeks=BEFORE_WEEKS))]
         after = series[series["week_start"] >= w0]
         n_after = 0 if last_wk is None or last_wk < w0 else (last_wk - w0).days // 7 + 1
+        rej_stock, rej_stock_date = stock_at(stock, p.from_camp, p.code, p.first_date)
+        now_stock = stock_lookup(p.from_camp, p.code)
         rows.append({
             "거절한 캠프": p.from_camp,
             "SKU": p.code,
@@ -134,11 +186,39 @@ def build_tracking(rej, stock_lookup):
             "거절 수량": p.reject_qty,
             "최초 거절일": p.first_date,
             "요청한 캠프": p.requesters,
-            "현재 보유": stock_lookup(p.from_camp, p.code),
+            "거절일 재고": rej_stock,
+            "재고 기준일": rej_stock_date,
+            "현재 보유": now_stock,
+            "재고 변화": (now_stock - rej_stock) if rej_stock is not None else None,
             "거절 전 주평균": before["qty"].sum() / BEFORE_WEEKS,
             "거절 후 주평균": (after["qty"].sum() / n_after) if n_after else None,
             "거절 후 누적 사용": after["qty"].sum() if n_after else None,
             "거절 후 데이터 주수": n_after,
             "최근 거절 사유": p.last_reason,
         })
-    return pd.DataFrame(rows), weekly, last_wk
+    return pd.DataFrame(rows), weekly, last_wk, stock
+
+
+def build_weekly_matrix(track, weekly, last_wk, stock):
+    """(거절한 캠프, 품목) 한 줄에 최초 거절 주부터 주차별 사용량·주말 재고를 옆으로 펼친 추적표.
+    거절 전 주는 빈칸, 사용량이 아직 안 올라온 주는 사용량만 빈칸."""
+    if track.empty:
+        return track, []
+    dates = stock[0]
+    w_first = min(week_start_of(d) for d in track["최초 거절일"])
+    ends = [w_first] + ([last_wk] if last_wk else []) + ([week_start_of(dates[-1] - timedelta(days=1))] if dates else [])
+    weeks = [w_first + timedelta(weeks=i) for i in range((max(ends) - w_first).days // 7 + 1)]
+    used = {(c, k, w): q for c, k, w, q in zip(weekly["camp"], weekly["code"], weekly["week_start"], weekly["qty"])}
+
+    rows = []
+    for r in track.to_dict("records"):
+        camp, code = r["거절한 캠프"], r["SKU"]
+        w0 = week_start_of(r["최초 거절일"])
+        row = {k: r[k] for k in ["거절한 캠프", "SKU", "품목명", "최초 거절일", "거절 수량", "거절일 재고"]}
+        for w in weeks:
+            after = w >= w0
+            row[f"{w:%m/%d}주 사용"] = (used.get((camp, code, w), 0) if last_wk and w <= last_wk else None) if after else None
+            row[f"{w:%m/%d}주 재고"] = week_end_stock(stock, camp, code, w) if after else None
+        row["현재 보유"] = r["현재 보유"]
+        rows.append(row)
+    return pd.DataFrame(rows), weeks
