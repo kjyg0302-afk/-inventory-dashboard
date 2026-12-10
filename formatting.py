@@ -34,6 +34,13 @@ def weeknum(d):
     return (d.timetuple().tm_yday - 1 + _jan1_offset(d.year)) // 7 + 1
 
 
+def week_label(ws, with_year=False):
+    """일요일 시작 주(ws = 그 주 일요일)의 표시용 번호 — 사용량 데이터 해당주와 같은 번호, 예: '35W'.
+    표시 범위가 해를 넘기면 with_year로 '26-35W'처럼 연도를 붙여 겹치지 않게 한다."""
+    n = weeknum(ws)
+    return f"{ws.year % 100}-{n}W" if with_year else f"{n}W"
+
+
 def week_start(year, week):
     return date(year, 1, 1) - timedelta(days=_jan1_offset(year)) + timedelta(weeks=week - 1)
 

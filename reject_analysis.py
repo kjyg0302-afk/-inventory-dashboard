@@ -17,7 +17,7 @@ import pandas as pd
 import streamlit as st
 
 from db import get_db_connection
-from formatting import KST, week_start, week_start_of
+from formatting import KST, week_label, week_start, week_start_of
 
 BEFORE_WEEKS = 8
 
@@ -200,7 +200,8 @@ def build_tracking(rej, stock_lookup):
 
 
 def build_weekly_matrix(track, weekly, last_wk, stock):
-    """(거절한 캠프, 품목) 한 줄에 최초 거절 주부터 주차별 사용량·주말 재고를 옆으로 펼친 추적표.
+    """(거절한 캠프, 품목) 한 줄에 최초 거절 주부터 주차별 사용량·주말 재고를 옆으로 펼친 추적표와
+    주 표시 이름 목록('41W' …)을 돌려준다.
     거절 전 주는 빈칸, 사용량이 아직 안 올라온 주는 사용량만 빈칸."""
     if track.empty:
         return track, []
@@ -209,16 +210,18 @@ def build_weekly_matrix(track, weekly, last_wk, stock):
     ends = [w_first] + ([last_wk] if last_wk else []) + ([week_start_of(dates[-1] - timedelta(days=1))] if dates else [])
     weeks = [w_first + timedelta(weeks=i) for i in range((max(ends) - w_first).days // 7 + 1)]
     used = {(c, k, w): q for c, k, w, q in zip(weekly["camp"], weekly["code"], weekly["week_start"], weekly["qty"])}
+    multi_year = len({w.year for w in weeks}) > 1
+    labels = [week_label(w, multi_year) for w in weeks]
 
     rows = []
     for r in track.to_dict("records"):
         camp, code = r["거절한 캠프"], r["SKU"]
         w0 = week_start_of(r["최초 거절일"])
         row = {k: r[k] for k in ["거절한 캠프", "SKU", "품목명", "최초 거절일", "거절 수량", "거절일 재고"]}
-        for w in weeks:
+        for w, lab in zip(weeks, labels):
             after = w >= w0
-            row[f"{w:%m/%d}주 사용"] = (used.get((camp, code, w), 0) if last_wk and w <= last_wk else None) if after else None
-            row[f"{w:%m/%d}주 재고"] = week_end_stock(stock, camp, code, w) if after else None
+            row[f"{lab} 사용"] = (used.get((camp, code, w), 0) if last_wk and w <= last_wk else None) if after else None
+            row[f"{lab} 재고"] = week_end_stock(stock, camp, code, w) if after else None
         row["현재 보유"] = r["현재 보유"]
         rows.append(row)
-    return pd.DataFrame(rows), weeks
+    return pd.DataFrame(rows), labels

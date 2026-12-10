@@ -18,6 +18,7 @@ from formatting import (
     fmt_request_timeline,
     fmt_transfer_qty,
     render_trend_chart,
+    week_label,
 )
 from reject_analysis import (
     BEFORE_WEEKS,
@@ -121,22 +122,32 @@ def _render_reject_analysis(data):
     _render_weekly_matrix(track.drop(columns=["품목"]), weekly, last_wk, stock_hist)
 
     st.markdown("**품목별 주간 사용량·재고 그래프**")
-    g1, g2 = st.columns([1, 2])
+    g1, g2, g3 = st.columns([1, 2, 2])
     chart_camps = [c for c in camp_order if c in set(track["거절한 캠프"])]
     pick_camp = g1.selectbox("캠프", chart_camps, key="rej_g_camp")
     camp_rows = track[track["거절한 캠프"] == pick_camp]
     pick_item = g2.selectbox("품목", camp_rows["품목"].tolist(), key="rej_g_item")
+    ranges = {f"거절 전 {BEFORE_WEEKS}주~": None, "거절 이후": 0, "최근 3개월": 13, "최근 6개월": 26}
+    pick_range = g3.segmented_control("기간", list(ranges), default=f"거절 전 {BEFORE_WEEKS}주~",
+                                      key="rej_g_range") or f"거절 전 {BEFORE_WEEKS}주~"
     picked = camp_rows[camp_rows["품목"] == pick_item].iloc[0]
     w0 = week_start_of(picked["최초 거절일"])
     stock_dates = stock_hist[0]
     last_stock_wk = week_start_of(stock_dates[-1] - timedelta(days=1)) if stock_dates else w0
     end = max(last_wk or w0, w0, last_stock_wk)
-    weeks = [w0 - timedelta(weeks=BEFORE_WEEKS) + timedelta(weeks=i)
-             for i in range((end - w0).days // 7 + BEFORE_WEEKS + 1)]
+    n_recent = ranges[pick_range]
+    if n_recent is None:  # 최초 거절 주의 8주 전부터
+        start = w0 - timedelta(weeks=BEFORE_WEEKS)
+    elif n_recent == 0:  # 최초 거절 주부터
+        start = w0
+    else:  # 마지막 주를 포함해 최근 n주
+        start = end - timedelta(weeks=n_recent - 1)
+    weeks = [start + timedelta(weeks=i) for i in range((end - start).days // 7 + 1)]
     s = weekly[(weekly["camp"] == picked["거절한 캠프"]) & (weekly["code"] == picked["SKU"])]
     qty_by_week = dict(zip(s["week_start"], s["qty"]))
     chart_df = pd.DataFrame({
-        "주": [f"{w:%m/%d}주" for w in weeks],
+        "주": [week_label(w, len({x.year for x in weeks}) > 1) for w in weeks],
+        "날짜": [f"{w:%Y-%m-%d}~{w + timedelta(days=6):%m/%d}" for w in weeks],
         "사용량": [qty_by_week.get(w, 0) if last_wk and w <= last_wk else None for w in weeks],
         "구간": ["거절 전" if w < w0 else "거절 후" for w in weeks],
         "주말 재고": [week_end_stock(stock_hist, picked["거절한 캠프"], picked["SKU"], w) for w in weeks],
@@ -144,7 +155,9 @@ def _render_reject_analysis(data):
     layered = _usage_stock_chart(chart_df)
     st.altair_chart(layered, width="stretch")
     st.caption(
-        f"막대 = 주간 사용량 (왼쪽 축), 파란 선 = 주말 재고 (오른쪽 축) · "
+        "막대 1개 = 1주(일~토, 35W = 그해 35번째 주 · 사용량 데이터의 해당주와 같은 번호) · 막대 = 주간 사용량 (왼쪽 축), 파란 선 = 주말 재고 (오른쪽 축)"
+        + (f" — 재고 기록은 {stock_dates[0]:%m/%d}부터라 그 전 주는 선이 없어요" if stock_dates else "")
+        + " · "
         f"{picked['거절한 캠프']}에서 {picked['최초 거절일']}에 처음 거절 (요청한 캠프: {picked['요청한 캠프']}) · "
         f"거절일 재고 {fmt_int(picked['거절일 재고']) if pd.notna(picked['거절일 재고']) else '-'}개 → "
         f"현재 보유 {int(picked['현재 보유']):,}개"
@@ -162,12 +175,12 @@ def _usage_stock_chart(chart_df):
         y=alt.Y("사용량:Q", title=None, axis=alt.Axis(gridColor=CHART_GRID, tickCount=4, labelColor=CHART_MUTED, **axis)),
         color=alt.Color("구간:N", scale=alt.Scale(domain=["거절 전", "거절 후"], range=[CHART_MUTED, ACCENT_2]),
                         legend=alt.Legend(title=None, orient="top", labelColor=CHART_MUTED)),
-        tooltip=[alt.Tooltip("주:O"), alt.Tooltip("구간:N"), alt.Tooltip("사용량:Q", format=",.0f")],
+        tooltip=[alt.Tooltip("주:O"), alt.Tooltip("날짜:N"), alt.Tooltip("구간:N"), alt.Tooltip("사용량:Q", format=",.0f")],
     )
     line = alt.Chart(chart_df.dropna(subset=["주말 재고"])).mark_line(point=True, color=ACCENT, strokeWidth=2).encode(
         x=x,
         y=alt.Y("주말 재고:Q", title=None, axis=alt.Axis(orient="right", grid=False, tickCount=4, labelColor=ACCENT, **axis)),
-        tooltip=[alt.Tooltip("주:O"), alt.Tooltip("주말 재고:Q", format=",.0f")],
+        tooltip=[alt.Tooltip("주:O"), alt.Tooltip("날짜:N"), alt.Tooltip("주말 재고:Q", format=",.0f")],
     )
     return (
         alt.layer(bars, line)
@@ -180,7 +193,7 @@ def _usage_stock_chart(chart_df):
 
 def _render_weekly_matrix(track, weekly, last_wk, stock_hist):
     """거절 품목별 주차별 사용량·주말 재고 추적표 + 엑셀."""
-    matrix, weeks = build_weekly_matrix(track, weekly, last_wk, stock_hist)
+    matrix, week_labels = build_weekly_matrix(track, weekly, last_wk, stock_hist)
     if matrix.empty:
         return
     st.markdown("**주차별 사용량·재고 추적표 (최초 거절 주부터)**")
@@ -190,12 +203,12 @@ def _render_weekly_matrix(track, weekly, last_wk, stock_hist):
         "거절일 재고": st.column_config.NumberColumn(format="%,d"),
         "현재 보유": st.column_config.NumberColumn(format="%,d"),
     }
-    for w in weeks:
-        cfg[f"{w:%m/%d}주 사용"] = st.column_config.NumberColumn(format="%,d")
-        cfg[f"{w:%m/%d}주 재고"] = st.column_config.NumberColumn(format="%,d")
+    for lab in week_labels:
+        cfg[f"{lab} 사용"] = st.column_config.NumberColumn(format="%,d")
+        cfg[f"{lab} 재고"] = st.column_config.NumberColumn(format="%,d")
     st.dataframe(matrix, hide_index=True, column_config=cfg)
     st.caption(
-        "주는 일요일~토요일이에요. \"사용\"은 그 주 정비 사용량, \"재고\"는 그 주말 기준 캠프 재고(주간 재고 기록)예요. "
+        "주는 일요일~토요일이고 41W처럼 그해 몇 번째 주인지로 표시해요 (사용량 데이터 해당주와 같은 번호). \"사용\"은 그 주 정비 사용량, \"재고\"는 그 주말 기준 캠프 재고(주간 재고 기록)예요. "
         "최초 거절 전 주는 빈칸이고, 사용량 엑셀이 아직 안 올라온 주는 사용만 빈칸이에요."
     )
     out = io.BytesIO()
@@ -228,8 +241,8 @@ def _period_key(d, unit):
     return d
 
 
-def _period_label(d, unit):
-    return f"{d:%Y-%m}" if unit == "월" else (f"{d:%m/%d}주" if unit == "주" else f"{d:%m/%d}")
+def _period_label(d, unit, with_year=False):
+    return f"{d:%Y-%m}" if unit == "월" else (week_label(d, with_year) if unit == "주" else f"{d:%m/%d}")
 
 
 def _period_range(start, end, unit):
@@ -308,11 +321,12 @@ def _render_transfer_stats(my_login_camp):
     unit = hc2.segmented_control("단위", _PERIOD_UNITS, default="주", key="trs_unit",
                                  label_visibility="collapsed") or "주"
     periods = _period_range(start, end, unit)
-    labels = [_period_label(p, unit) for p in periods]
+    multi_year = len({p.year for p in periods}) > 1
+    labels = [_period_label(p, unit, multi_year) for p in periods]
     cnt = f.assign(p=[_period_key(d, unit) for d in f["요청일"]]).groupby(["p", "상태"]).size()
     statuses = [s for s in TRANSFER_STATUS_COLOR if s in set(f["상태"])]
     chart_df = pd.DataFrame(
-        [{"기간": _period_label(p, unit), "상태": s, "건수": int(cnt.get((p, s), 0))} for p in periods for s in statuses]
+        [{"기간": _period_label(p, unit, multi_year), "상태": s, "건수": int(cnt.get((p, s), 0))} for p in periods for s in statuses]
     )
     axis = dict(labelFontSize=11, domain=False, ticks=False, labelColor=CHART_MUTED)
     chart = (
@@ -333,7 +347,7 @@ def _render_transfer_stats(my_login_camp):
     )
     st.altair_chart(chart, width="stretch")
     if unit == "주":
-        st.caption("주는 일요일~토요일이에요 (사용량 데이터와 같은 기준).")
+        st.caption("주는 일요일~토요일이고 49W처럼 그해 몇 번째 주인지로 표시해요 (사용량 데이터 해당주와 같은 번호).")
 
     st.markdown(f"**재고이관 내역** · {n:,}건 (최신순)")
     approved_on = _kst_date(f["approved_at"])
