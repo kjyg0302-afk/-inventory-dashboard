@@ -416,7 +416,7 @@ create table if not exists dev_ideas (
 create index if not exists idx_dev_ideas_status on dev_ideas (status, created_at desc);
 
 -- 캠프별 이슈 부품 수요조사 (2026-12-10). 관리자가 부품·캠프·마감일을 정해 요청하고,
--- 캠프가 부품마다 정비대기 / 1주 예상 사용량을 적는다.
+-- 캠프가 부품마다 정비대기 / 조사 기간(1주·2주 등) 예상 사용량을 적는다.
 create table if not exists demand_surveys (
     id bigserial primary key,
     title text not null,
@@ -424,6 +424,7 @@ create table if not exists demand_surveys (
     due_date date,
     items jsonb not null,                          -- [{"c": SKU, "n": 품목명}]
     camps jsonb not null,                          -- 대상 캠프 이름 목록
+    weeks smallint not null default 1,             -- 예상 사용량 조사 기간(주)
     status text not null default 'open',           -- open / closed
     created_by text,
     created_at timestamptz not null default now(),
@@ -434,7 +435,7 @@ create table if not exists demand_survey_responses (
     camp text not null,
     item_code text not null,
     wait_qty integer not null default 0,           -- 이 부품 때문에 정비대기 중인 수량
-    use_1w integer not null default 0,             -- 1주 예상 사용량
+    use_qty integer not null default 0,            -- 조사 기간(weeks) 동안 예상 사용량
     memo text,
     submitted_by text,
     updated_at timestamptz not null default now(),

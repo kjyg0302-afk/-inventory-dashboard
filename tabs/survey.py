@@ -1,4 +1,4 @@
-"""수요조사 탭 — 관리자가 이슈 부품 수요조사를 요청하고, 캠프가 부품별 정비대기·1주 예상 사용량을 적는다."""
+"""수요조사 탭 — 관리자가 이슈 부품 수요조사를 요청하고, 캠프가 부품별 정비대기·조사 기간(1주·2주) 예상 사용량을 적는다."""
 
 import io
 from datetime import timedelta
@@ -10,12 +10,13 @@ from auth import EXTRA_CAMP_ACCOUNTS
 from chat_notify import send_camp_chat_notification
 from demand_survey import (
     as_list, create_survey, delete_survey, get_responses, list_open_surveys_for_camp, list_surveys,
-    save_responses, set_survey_status, survey_items,
+    save_responses, set_survey_status, survey_items, survey_weeks,
 )
 from formatting import KST
 
 STATUS_LABEL = {"open": "진행중", "closed": "마감"}
-NUM_COLS = ["정비대기", "1주 예상"]
+NUM_COLS = ["정비대기", "예상 사용"]
+WEEK_OPTIONS = [1, 2]
 
 
 def _when(ts):
@@ -29,13 +30,15 @@ def _stock_lookup(data):
 
 def _survey_label(r):
     due = f" · 마감 {pd.to_datetime(r['due_date']).strftime('%m/%d')}" if pd.notna(r["due_date"]) else ""
-    return f"[{STATUS_LABEL.get(r['status'], r['status'])}] {r['title']} ({_when(r['created_at'])} 요청{due})"
+    return (f"[{STATUS_LABEL.get(r['status'], r['status'])}] {r['title']} "
+            f"({survey_weeks(r)}주치 · {_when(r['created_at'])} 요청{due})")
 
 
 # ---------------- 캠프 입력 ----------------
 
 def _render_fill_form(survey, camp, stock, submitted_by, key_prefix):
     sid = int(survey["id"])
+    weeks = survey_weeks(survey)
     items = survey_items(survey)
     prev = get_responses(sid, camp)
     prev_by_code = {r["item_code"]: r for r in prev.to_dict("records")}
@@ -53,7 +56,7 @@ def _render_fill_form(survey, camp, stock, submitted_by, key_prefix):
         p = prev_by_code.get(it["c"], {})
         rows.append({
             "품목명": it["n"], "SKU": it["c"], "현재고": stock.get((camp, it["c"]), 0),
-            "정비대기": int(p.get("wait_qty", 0) or 0), "1주 예상": int(p.get("use_1w", 0) or 0),
+            "정비대기": int(p.get("wait_qty", 0) or 0), "예상 사용": int(p.get("use_qty", 0) or 0),
             "메모": p.get("memo") or "",
         })
     df = pd.DataFrame(rows)
@@ -67,8 +70,8 @@ def _render_fill_form(survey, camp, stock, submitted_by, key_prefix):
             "현재고": st.column_config.NumberColumn("현재고(참고)", format="%d", help="앱에 올라온 캠프 재고 (태블로 동기화 기준)"),
             "정비대기": st.column_config.NumberColumn("정비대기", min_value=0, step=1, format="%d",
                                                   help="이 부품이 없어서 지금 정비를 못 하고 대기 중인 수량"),
-            "1주 예상": st.column_config.NumberColumn("1주 예상 사용", min_value=0, step=1, format="%d",
-                                                  help="앞으로 1주 동안 쓸 것으로 예상되는 수량"),
+            "예상 사용": st.column_config.NumberColumn(f"{weeks}주 예상 사용", min_value=0, step=1, format="%d",
+                                                   help=f"앞으로 {weeks}주 동안 쓸 것으로 예상되는 총수량"),
             "메모": st.column_config.TextColumn("메모", max_chars=200),
         },
     )
@@ -77,7 +80,7 @@ def _render_fill_form(survey, camp, stock, submitted_by, key_prefix):
         for c in NUM_COLS:
             e[c] = pd.to_numeric(e[c], errors="coerce").fillna(0).clip(lower=0).astype(int)
         ok = save_responses(sid, camp, [
-            {"item_code": r["SKU"], "wait_qty": r["정비대기"], "use_1w": r["1주 예상"],
+            {"item_code": r["SKU"], "wait_qty": r["정비대기"], "use_qty": r["예상 사용"],
              "memo": r["메모"]}
             for r in e.to_dict("records")
         ], submitted_by)
@@ -94,13 +97,13 @@ def _render_camp(ctx, camp):
         st.info("지금 진행 중인 수요조사가 없어요.", icon=":material/inbox:")
         return
     stock = _stock_lookup(ctx.data)
-    st.caption(f"진행 중인 수요조사 {len(surveys)}건 · 부품마다 정비대기와 1주 예상 사용량을 적고 저장해 주세요.")
+    st.caption(f"진행 중인 수요조사 {len(surveys)}건 · 부품마다 정비대기와 조사 기간 동안의 예상 사용량을 적고 저장해 주세요.")
     recs = surveys.to_dict("records")
     if len(recs) > 1:
         idx = st.selectbox("조사 선택", range(len(recs)), format_func=lambda i: _survey_label(recs[i]), key="svc_pick")
     else:
         idx = 0
-        st.markdown(f"**{recs[0]['title']}**")
+        st.markdown(f"**{recs[0]['title']}** · {survey_weeks(recs[0])}주치 예상 사용량")
     _render_fill_form(recs[idx], camp, stock, camp, "svc")
 
 
@@ -115,7 +118,9 @@ def _render_create(ctx):
         picked = st.multiselect("대상 부품 *", list(item_opts), placeholder="품목명이나 SKU로 검색")
         camps = st.multiselect("대상 캠프", camp_opts, default=list(data["campsOrder"]),
                                help="기본은 전체 캠프. 일부 캠프만 조사하려면 빼 주세요.")
-        c1, c2 = st.columns([1, 2])
+        c0, c1, c2 = st.columns([1, 1, 2])
+        weeks = c0.segmented_control("예상 사용량 기간", WEEK_OPTIONS, default=1, format_func=lambda w: f"{w}주치",
+                                     help="캠프가 앞으로 몇 주 동안 쓸 수량을 적을지")
         due = c1.date_input("마감일", value=pd.Timestamp.now(tz=KST).date() + timedelta(days=2))
         notify = c2.checkbox("대상 캠프 구글챗으로 알림 보내기", value=False,
                              help="담당자 웹훅이 등록된 캠프에만 가요.")
@@ -125,13 +130,14 @@ def _render_create(ctx):
                 st.warning("제목, 대상 부품, 대상 캠프를 모두 정해 주세요.")
                 return
             items = [item_opts[p] for p in picked]
-            sid = create_survey(title, note, due, items, camps, "관리자")
+            weeks = weeks or 1
+            sid = create_survey(title, note, due, items, camps, "관리자", weeks)
             if notify:
                 names = ", ".join(i["n"] for i in items[:5]) + (f" 외 {len(items) - 5}개" if len(items) > 5 else "")
                 for c in camps:
                     send_camp_chat_notification(
                         c, f"📝 부품 수요조사 요청\n{title.strip()} · 마감 {due:%m/%d}\n대상: {names}\n"
-                           "앱의 '수요조사' 메뉴에서 정비대기·1주 예상 사용량을 입력해 주세요.")
+                           f"앱의 '수요조사' 메뉴에서 정비대기·{weeks}주 예상 사용량을 입력해 주세요.")
             st.session_state["svy_goto"] = sid  # 다음 실행에서 결과 화면으로 (위젯 생성 전에 바꿔야 함)
             st.toast("수요조사를 요청했어요.", icon=":material/check_circle:")
             st.rerun()
@@ -139,6 +145,7 @@ def _render_create(ctx):
 
 def _result_frames(survey, data):
     sid = int(survey["id"])
+    use_col = f"{survey_weeks(survey)}주 예상"
     items = survey_items(survey)
     camps = as_list(survey["camps"])
     resp = get_responses(sid)
@@ -150,11 +157,11 @@ def _result_frames(survey, data):
         cur = stock.get((r["camp"], r["item_code"]), 0)
         detail.append({
             "캠프": r["camp"], "품목명": names.get(r["item_code"], ""), "SKU": r["item_code"],
-            "정비대기": int(r["wait_qty"]), "1주 예상": int(r["use_1w"]),
-            "현재고": cur, "부족": max(0, int(r["wait_qty"]) + int(r["use_1w"]) - cur), "메모": r["memo"] or "", "입력": r["submitted_by"] or "",
+            "정비대기": int(r["wait_qty"]), use_col: int(r["use_qty"]),
+            "현재고": cur, "부족": max(0, int(r["wait_qty"]) + int(r["use_qty"]) - cur), "메모": r["memo"] or "", "입력": r["submitted_by"] or "",
             "입력시각": _when(r["updated_at"]),
         })
-    detail = pd.DataFrame(detail, columns=["캠프", "품목명", "SKU", "정비대기", "1주 예상", "현재고",
+    detail = pd.DataFrame(detail, columns=["캠프", "품목명", "SKU", "정비대기", use_col, "현재고",
                                            "부족", "메모", "입력", "입력시각"])
     if not detail.empty:
         item_order = {c: i for i, c in enumerate(items["c"])}
@@ -166,14 +173,14 @@ def _result_frames(survey, data):
     return items, camps, detail, responded, missing
 
 
-def _summary(items, detail, camps, data):
+def _summary(items, detail, camps, data, use_col):
     stock = _stock_lookup(data)
     rows = []
     for it in items.to_dict("records"):
         d = detail[detail["SKU"] == it["c"]]
         rows.append({
             "품목명": it["n"], "SKU": it["c"], "응답 캠프": len(d),
-            "정비대기": int(d["정비대기"].sum()), "1주 예상": int(d["1주 예상"].sum()),
+            "정비대기": int(d["정비대기"].sum()), use_col: int(d[use_col].sum()),
             "대상 캠프 재고": sum(stock.get((c, it["c"]), 0) for c in camps),
             "부족": int(d["부족"].sum()),
         })
@@ -201,10 +208,10 @@ def _render_result(ctx):
     if missing:
         st.caption(":material/pending: 미응답: " + ", ".join(missing))
 
-    summary = _summary(items, detail, camps, ctx.data)
+    summary = _summary(items, detail, camps, ctx.data, f"{survey_weeks(survey)}주 예상")
     st.markdown("**품목별 합계**")
     st.dataframe(summary, hide_index=True, width="stretch")
-    st.caption("부족 = 캠프별로 (정비대기 + 1주 예상 − 현재고)가 0보다 큰 만큼을 더한 값. "
+    st.caption(f"부족 = 캠프별로 (정비대기 + {survey_weeks(survey)}주 예상 − 현재고)가 0보다 큰 만큼을 더한 값. "
                "현재고는 앱의 캠프 재고(태블로 동기화 기준)라, 동기화가 늦으면 실제와 다를 수 있어요.")
 
     st.markdown("**캠프별 응답**")
