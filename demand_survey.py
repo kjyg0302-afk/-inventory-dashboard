@@ -70,6 +70,13 @@ def set_survey_status(survey_id, status):
         s.commit()
 
 
+def set_survey_weeks(survey_id, weeks):
+    conn = get_db_connection()
+    with conn.session as s:
+        s.execute(text("update demand_surveys set weeks = :w where id = :id"), {"w": int(weeks), "id": int(survey_id)})
+        s.commit()
+
+
 def delete_survey(survey_id):
     conn = get_db_connection()
     with conn.session as s:

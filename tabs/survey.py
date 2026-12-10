@@ -10,13 +10,13 @@ from auth import EXTRA_CAMP_ACCOUNTS
 from chat_notify import send_camp_chat_notification
 from demand_survey import (
     as_list, create_survey, delete_survey, get_responses, list_open_surveys_for_camp, list_surveys,
-    save_responses, set_survey_status, survey_items, survey_weeks,
+    save_responses, set_survey_status, set_survey_weeks, survey_items, survey_weeks,
 )
 from formatting import KST
 
 STATUS_LABEL = {"open": "진행중", "closed": "마감"}
 NUM_COLS = ["정비대기", "예상 사용"]
-WEEK_OPTIONS = [1, 2]
+WEEK_OPTIONS = [1, 2, 3, 4]
 
 
 def _when(ts):
@@ -250,6 +250,15 @@ def _render_result(ctx):
             set_survey_status(sid, "open")
             st.rerun()
         sure = c2.checkbox("응답까지 전부 삭제할게요", key="svy_del_sure")
+        cur_w = survey_weeks(survey)
+        w1, w2 = st.columns([2, 1], vertical_alignment="bottom")
+        new_w = w1.segmented_control("예상 사용량 기간 바꾸기", WEEK_OPTIONS, default=cur_w,
+                                     format_func=lambda w: f"{w}주치", key=f"svy_weeks_{sid}")
+        if w2.button("기간 저장", icon=":material/save:", key="svy_weeks_save", disabled=not new_w or new_w == cur_w):
+            set_survey_weeks(sid, new_w)
+            st.rerun()
+        if not detail.empty:
+            st.caption("이미 들어온 응답 수량은 그대로 두고 기간 이름만 바뀌어요. 캠프에 다시 확인을 부탁해 주세요.")
         if c2.button("삭제", icon=":material/delete:", disabled=not sure, key="svy_delete"):
             delete_survey(sid)
             st.session_state.pop("svy_pick", None)
