@@ -12,7 +12,7 @@ from demand_survey import (
     as_list, create_survey, delete_survey, get_responses, list_open_surveys_for_camp, list_surveys,
     save_responses, set_survey_status, set_survey_weeks, survey_items, survey_weeks,
 )
-from formatting import KST
+from formatting import CHART_MUTED, KST
 
 STATUS_LABEL = {"open": "진행중", "closed": "마감"}
 NUM_COLS = ["정비대기", "예상 사용"]
@@ -60,19 +60,26 @@ def _render_fill_form(survey, camp, stock, submitted_by, key_prefix):
             "메모": p.get("memo") or "",
         })
     df = pd.DataFrame(rows)
+    # 입력 칸이 눈에 띄도록 읽기 전용 칸(품목명·SKU·현재고)을 흐리게 칠한다.
+    # (Streamlit은 Styler 색을 수정 불가 칸에만 적용한다)
+    styled = df.style.set_properties(
+        subset=["품목명", "SKU", "현재고"],
+        **{"color": CHART_MUTED, "background-color": "rgba(138, 150, 168, 0.10)"},
+    )
+    st.caption(":material/edit: **✏️ 표시 칸**을 눌러 숫자를 입력한 뒤 아래 **저장**을 눌러 주세요.")
     edited = st.data_editor(
-        df,
+        styled,
         key=f"{key_prefix}_editor_{sid}_{camp}",
         hide_index=True,
         width="stretch",
         disabled=["품목명", "SKU", "현재고"],
         column_config={
             "현재고": st.column_config.NumberColumn("현재고(참고)", format="%d", help="앱에 올라온 캠프 재고 (태블로 동기화 기준)"),
-            "정비대기": st.column_config.NumberColumn("정비대기", min_value=0, step=1, format="%d",
+            "정비대기": st.column_config.NumberColumn("✏️ 정비대기", min_value=0, step=1, format="%d",
                                                   help="이 부품이 없어서 지금 정비를 못 하고 대기 중인 수량"),
-            "예상 사용": st.column_config.NumberColumn(f"{weeks}주 예상 사용", min_value=0, step=1, format="%d",
+            "예상 사용": st.column_config.NumberColumn(f"✏️ {weeks}주 예상 사용", min_value=0, step=1, format="%d",
                                                    help=f"앞으로 {weeks}주 동안 쓸 것으로 예상되는 총수량"),
-            "메모": st.column_config.TextColumn("메모", max_chars=200),
+            "메모": st.column_config.TextColumn("✏️ 메모", max_chars=200),
         },
     )
     if st.button("저장", type="primary", icon=":material/save:", key=f"{key_prefix}_save_{sid}_{camp}"):
