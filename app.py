@@ -39,6 +39,7 @@ import tabs.inbound
 import tabs.inspection
 import tabs.procurement
 import tabs.warehouse
+import tabs.survey
 from tabs import ideas as ideas_tab
 from rendering import (
     render_pending_request_row,
@@ -89,6 +90,7 @@ TAB_DEFS = [
     ("camps", ":material/location_on: 캠프별 현황"),
     ("items", ":material/search: 품목 검색"),
     ("rebalance", ":material/sync_alt: 재고이관(캠프<>캠프)"),
+    ("survey", ":material/assignment: 수요조사"),
     ("usage_amount", ":material/payments: 월별 사용 금액"),
     ("category", ":material/category: 카테고리별 현황"),
     ("forecast", ":material/query_stats: FORECAST"),
@@ -556,6 +558,9 @@ elif auth["camp"] == "물류창고":
     _visible_tab_keys = load_warehouse_tab_permissions()
 else:
     _visible_tab_keys = load_camp_tab_permissions()
+    # 수요조사는 캠프가 직접 입력해야 하는 화면이라 메뉴 권한과 상관없이 항상 보여 준다.
+    if "survey" not in _visible_tab_keys:
+        _visible_tab_keys = [*_visible_tab_keys, "survey"]
 
 _visible_tab_defs = [d for d in TAB_DEFS if d[0] in _visible_tab_keys]
 if not _visible_tab_defs:
@@ -594,6 +599,7 @@ _TAB_RENDERERS = {
     "inbound": tabs.inbound.render,
     "inspection": tabs.inspection.render,
     "warehouse": tabs.warehouse.render,
+    "survey": tabs.survey.render,
     "ideas": ideas_tab.render,
 }
 # 탭마다 다른 key의 컨테이너에 그린다. Streamlit은 새 화면이 다 그려질 때까지 같은 자리의 이전 내용을

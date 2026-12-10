@@ -415,6 +415,32 @@ create table if not exists dev_ideas (
 );
 create index if not exists idx_dev_ideas_status on dev_ideas (status, created_at desc);
 
+-- 캠프별 이슈 부품 수요조사 (2026-12-10). 관리자가 부품·캠프·마감일을 정해 요청하고,
+-- 캠프가 부품마다 정비대기 / 1주 예상 사용량을 적는다.
+create table if not exists demand_surveys (
+    id bigserial primary key,
+    title text not null,
+    note text,
+    due_date date,
+    items jsonb not null,                          -- [{"c": SKU, "n": 품목명}]
+    camps jsonb not null,                          -- 대상 캠프 이름 목록
+    status text not null default 'open',           -- open / closed
+    created_by text,
+    created_at timestamptz not null default now(),
+    closed_at timestamptz
+);
+create table if not exists demand_survey_responses (
+    survey_id bigint not null references demand_surveys(id) on delete cascade,
+    camp text not null,
+    item_code text not null,
+    wait_qty integer not null default 0,           -- 이 부품 때문에 정비대기 중인 수량
+    use_1w integer not null default 0,             -- 1주 예상 사용량
+    memo text,
+    submitted_by text,
+    updated_at timestamptz not null default now(),
+    primary key (survey_id, camp, item_code)
+);
+
 -- 보안 (2026-11-04): public 스키마의 모든 표에 RLS를 켠다. Supabase 공개 키(anon/authenticated)로
 -- 들어오는 REST 접근은 정책이 없어 전부 막히고, 앱은 postgres(RLS 우회)로 접속해 영향 없다.
 -- readonly_viewer는 SELECT 권한이 있는 표만 읽기 정책으로 그대로 읽는다.
