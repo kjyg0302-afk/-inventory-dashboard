@@ -472,8 +472,24 @@ def render(ctx):
     auth = ctx.auth
     my_login_camp = ctx.my_login_camp
 
+    # 하위 화면: 고른 화면만 그린다 (앱 상단 탭과 같은 segmented_control 방식).
+    # 거절 분석은 조회 전용이라 관리자 외에 물류팀(물류창고 로그인)에도 보여준다.
+    views = {"request": ":material/swap_horiz: 이관 요청·처리", "stats": ":material/bar_chart: 건수·내역"}
+    if auth["role"] == "admin" or my_login_camp == "물류창고":
+        views["reject"] = ":material/insights: 거절 분석"
+    view = st.segmented_control(
+        "재고이관 화면", list(views), format_func=views.get, default="request",
+        key="rebalance_view", label_visibility="collapsed",
+    ) or "request"
+    if view == "stats":
+        _render_transfer_stats(my_login_camp)
+        return
+    if view == "reject":
+        _render_reject_analysis(data)
+        return
+
     if auth["role"] == "admin":
-        with st.expander("🔄 전체 재고이관(캠프<>캠프) 현황", icon=":material/list_alt:", expanded=True):
+        with st.expander("진행 중인 전체 재고이관 (요청중·이동중)", icon=":material/list_alt:", expanded=True):
             all_tr_df = list_all_transfer_requests()
             all_requested = all_tr_df[all_tr_df["status"] == "requested"] if not all_tr_df.empty else all_tr_df
             all_in_transit = all_tr_df[all_tr_df["status"] == "in_transit"] if not all_tr_df.empty else all_tr_df
@@ -497,14 +513,6 @@ def render(ctx):
                     st.markdown("**이동중**")
                     for _, r in all_in_transit.iterrows():
                         render_in_transit_request_row(r, data, admin_tr_name, key_prefix="all_", allow_revert=True)
-
-    with st.expander("📊 재고이관 건수·내역", icon=":material/bar_chart:"):
-        _render_transfer_stats(my_login_camp)
-
-    # 거절 분석은 조회 전용이라 물류팀(물류창고 로그인)에도 보여준다.
-    if auth["role"] == "admin" or my_login_camp == "물류창고":
-        with st.expander("📉 거절 분석 (관리자·물류팀)", icon=":material/insights:"):
-            _render_reject_analysis(data)
 
     if my_login_camp:
         _render_my_camp_transfers(data, my_login_camp)
