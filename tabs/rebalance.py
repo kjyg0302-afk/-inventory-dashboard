@@ -166,7 +166,7 @@ def _render_reject_analysis(data):
 
 
 def _usage_stock_chart(chart_df):
-    """주간 사용량 막대(거절 전/후 색 구분, 왼쪽 축) + 주말 재고 선(오른쪽 축)."""
+    """주간 사용량 막대(거절 전/후 색 구분, 왼쪽 축) + 주말 재고 선과 점 위 수량(오른쪽 축)."""
     axis = dict(labelFontSize=11, domain=False, ticks=False)
     order = list(chart_df["주"])
     x = alt.X("주:O", sort=order, title=None, axis=alt.Axis(grid=False, labelAngle=-45, labelColor=CHART_MUTED, **axis))
@@ -177,13 +177,18 @@ def _usage_stock_chart(chart_df):
                         legend=alt.Legend(title=None, orient="top", labelColor=CHART_MUTED)),
         tooltip=[alt.Tooltip("주:O"), alt.Tooltip("날짜:N"), alt.Tooltip("구간:N"), alt.Tooltip("사용량:Q", format=",.0f")],
     )
-    line = alt.Chart(chart_df.dropna(subset=["주말 재고"])).mark_line(point=True, color=ACCENT, strokeWidth=2).encode(
+    stock_base = alt.Chart(chart_df.dropna(subset=["주말 재고"])).encode(
         x=x,
-        y=alt.Y("주말 재고:Q", title=None, axis=alt.Axis(orient="right", grid=False, tickCount=4, labelColor=ACCENT, **axis)),
+        y=alt.Y("주말 재고:Q", title=None, scale=alt.Scale(nice=True, padding=14),
+                axis=alt.Axis(orient="right", grid=False, tickCount=4, labelColor=ACCENT, **axis)),
+    )
+    line = stock_base.mark_line(point=True, color=ACCENT, strokeWidth=2).encode(
         tooltip=[alt.Tooltip("주:O"), alt.Tooltip("날짜:N"), alt.Tooltip("주말 재고:Q", format=",.0f")],
     )
+    # 점마다 위에 작게 재고 수량 (선과 같은 y축을 쓰도록 선과 한 레이어로 묶는다)
+    labels = stock_base.mark_text(dy=-9, fontSize=10, color=ACCENT).encode(text=alt.Text("주말 재고:Q", format=",.0f"))
     return (
-        alt.layer(bars, line)
+        alt.layer(bars, alt.layer(line, labels))
         .resolve_scale(y="independent")
         .properties(height=240)
         .configure_view(strokeWidth=0)
