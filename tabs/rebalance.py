@@ -9,6 +9,7 @@ import streamlit as st
 
 from auth import NO_STOCK_ACCOUNTS
 from formatting import (
+    KST,
     ACCENT,
     ACCENT_2,
     CHART_GRID,
@@ -190,6 +191,173 @@ def _render_weekly_matrix(track, weekly, last_wk, stock_hist):
     )
 
 
+TRANSFER_STATUS_LABEL = {"requested": "요청중", "in_transit": "이동중", "completed": "입고완료", "rejected": "거절"}
+TRANSFER_STATUS_COLOR = {"입고완료": "#4CAF7A", "이동중": ACCENT, "요청중": CHART_MUTED, "거절": "#E0605A"}
+_PERIOD_UNITS = ["일", "주", "월"]
+
+
+def _kst_date(s):
+    return pd.to_datetime(s, utc=True).dt.tz_convert(KST).dt.date
+
+
+def _period_key(d, unit):
+    """일 → 그 날짜, 주 → 그 주 일요일(사용량 주차와 같은 일~토), 월 → 그 달 1일."""
+    if unit == "주":
+        return week_start_of(d)
+    if unit == "월":
+        return d.replace(day=1)
+    return d
+
+
+def _period_label(d, unit):
+    return f"{d:%Y-%m}" if unit == "월" else (f"{d:%m/%d}주" if unit == "주" else f"{d:%m/%d}")
+
+
+def _period_range(start, end, unit):
+    out, d = [], _period_key(start, unit)
+    while d <= end:
+        out.append(d)
+        if unit == "월":
+            d = (d.replace(day=28) + timedelta(days=4)).replace(day=1)
+        else:
+            d = d + timedelta(days=7 if unit == "주" else 1)
+    return out
+
+
+def _render_transfer_stats(my_login_camp):
+    """재고이관(캠프<>캠프) 건수 추이(일·주·월)와 내역 목록. 필터는 가로 한 줄로.
+    캠프 로그인이면 그 캠프가 보내거나 받은 건만 (관리자·물류창고는 전체)."""
+    df = list_all_transfer_requests()
+    if df.empty:
+        st.caption("아직 재고이관 요청이 없어요.")
+        return
+    df = df.copy()
+    if my_login_camp and my_login_camp != "물류창고":
+        df = df[(df["from_camp"] == my_login_camp) | (df["to_camp"] == my_login_camp)]
+        if df.empty:
+            st.caption("우리 캠프가 보내거나 받은 재고이관 요청이 아직 없어요.")
+            return
+    df["요청일"] = _kst_date(df["requested_at"])
+    df["상태"] = df["status"].map(TRANSFER_STATUS_LABEL).fillna(df["status"])
+    df["SKU"] = df["item_code"].astype(str).str.strip().str.upper()
+    df["품목"] = df["item_name"].fillna("") + " (" + df["SKU"] + ")"
+
+    first, last = min(df["요청일"]), max(df["요청일"])
+    camps = sorted(set(df["from_camp"]) | set(df["to_camp"]))
+    f1, f2, f3, f4, f5 = st.columns([1.6, 1.6, 1.1, 2.4, 1.6])
+    period = f1.date_input("기간 (요청일)", (first, last), min_value=first, max_value=max(last, first),
+                           key="trs_period")
+    sel_camps = f2.multiselect("캠프", camps, key="trs_camps", placeholder="전체")
+    side = f3.selectbox("캠프 기준", ["보냄+받음", "보낸 쪽", "받은 쪽"], key="trs_side",
+                        disabled=not sel_camps)
+    sel_items = f4.multiselect("품목·SKU", sorted(df["품목"].unique()), key="trs_items",
+                               placeholder="품목명이나 SKU로 검색")
+    sel_status = f5.multiselect("상태", list(TRANSFER_STATUS_LABEL.values()), key="trs_status", placeholder="전체")
+
+    if isinstance(period, (list, tuple)) and len(period) == 2:
+        start, end = period
+    else:  # 시작일만 고른 중간 상태
+        start = period[0] if isinstance(period, (list, tuple)) and period else first
+        end = last
+    m = (df["요청일"] >= start) & (df["요청일"] <= end)
+    if sel_camps:
+        by_from, by_to = df["from_camp"].isin(sel_camps), df["to_camp"].isin(sel_camps)
+        m &= by_from if side == "보낸 쪽" else (by_to if side == "받은 쪽" else (by_from | by_to))
+    if sel_items:
+        m &= df["품목"].isin(sel_items)
+    if sel_status:
+        m &= df["상태"].isin(sel_status)
+    f = df[m]
+
+    n = len(f)
+    done, rej = int((f["상태"] == "입고완료").sum()), int((f["상태"] == "거절").sum())
+    decided = n - int(f["상태"].isin(["요청중"]).sum())
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("요청 건수", f"{n:,}건")
+    k2.metric("입고완료", f"{done:,}건")
+    k3.metric("거절", f"{rej:,}건")
+    k4.metric("승인율", f"{(decided - rej) / decided * 100:.0f}%" if decided else "-",
+              help="처리된 건(이동중·입고완료·거절) 중 승인(이동중·입고완료) 비율")
+    recv = pd.to_numeric(f["received_qty"]).fillna(pd.to_numeric(f["qty"]))[f["상태"] == "입고완료"]
+    k5.metric("입고 수량", f"{int(recv.sum()):,}개")
+    if f.empty:
+        st.caption("조건에 맞는 이관 요청이 없어요.")
+        return
+
+    hc1, hc2 = st.columns([3, 1])
+    hc1.markdown("**재고이관 건수 추이** · 요청일 기준")
+    unit = hc2.segmented_control("단위", _PERIOD_UNITS, default="주", key="trs_unit",
+                                 label_visibility="collapsed") or "주"
+    periods = _period_range(start, end, unit)
+    labels = [_period_label(p, unit) for p in periods]
+    cnt = f.assign(p=[_period_key(d, unit) for d in f["요청일"]]).groupby(["p", "상태"]).size()
+    statuses = [s for s in TRANSFER_STATUS_COLOR if s in set(f["상태"])]
+    chart_df = pd.DataFrame(
+        [{"기간": _period_label(p, unit), "상태": s, "건수": int(cnt.get((p, s), 0))} for p in periods for s in statuses]
+    )
+    axis = dict(labelFontSize=11, domain=False, ticks=False, labelColor=CHART_MUTED)
+    chart = (
+        alt.Chart(chart_df)
+        .mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2)
+        .encode(
+            x=alt.X("기간:O", sort=labels, title=None, axis=alt.Axis(grid=False, labelAngle=-45, **axis)),
+            y=alt.Y("sum(건수):Q", title=None, axis=alt.Axis(gridColor=CHART_GRID, tickCount=4, **axis)),
+            color=alt.Color("상태:N", sort=statuses,
+                            scale=alt.Scale(domain=statuses, range=[TRANSFER_STATUS_COLOR[s] for s in statuses]),
+                            legend=alt.Legend(title=None, orient="top", labelColor=CHART_MUTED)),
+            order=alt.Order("상태:N"),
+            tooltip=[alt.Tooltip("기간:O"), alt.Tooltip("상태:N"), alt.Tooltip("건수:Q", format=",d")],
+        )
+        .properties(height=240)
+        .configure_view(strokeWidth=0)
+        .configure(background="transparent")
+    )
+    st.altair_chart(chart, width="stretch")
+    if unit == "주":
+        st.caption("주는 일요일~토요일이에요 (사용량 데이터와 같은 기준).")
+
+    st.markdown(f"**재고이관 내역** · {n:,}건 (최신순)")
+    approved_on = _kst_date(f["approved_at"])
+    received_on = _kst_date(f["received_at"])
+    table = pd.DataFrame({
+        "요청일": f["요청일"],
+        "상태": f["상태"],
+        "보내는 캠프": f["from_camp"],
+        "받는 캠프": f["to_camp"],
+        "품목명": f["item_name"],
+        "SKU": f["SKU"],
+        "요청 수량": pd.to_numeric(f["requested_qty"]).fillna(pd.to_numeric(f["qty"])),
+        "승인 수량": pd.to_numeric(f["qty"]).where(f["상태"] != "거절"),
+        "입고 수량": pd.to_numeric(f["received_qty"]).fillna(pd.to_numeric(f["qty"])).where(f["상태"] == "입고완료"),
+        "요청자": f["requested_by"],
+        "승인·거절자": f["approved_by"],
+        "승인·거절일": approved_on,
+        "입고일": received_on,
+        "입고자": f["received_by"],
+        "거절 사유": f["reject_reason"],
+    }).sort_values("요청일", ascending=False, kind="stable")
+    st.dataframe(
+        table,
+        hide_index=True,
+        column_config={
+            "요청일": st.column_config.DateColumn(format="YYYY-MM-DD"),
+            "승인·거절일": st.column_config.DateColumn(format="YYYY-MM-DD"),
+            "입고일": st.column_config.DateColumn(format="YYYY-MM-DD"),
+            "요청 수량": st.column_config.NumberColumn(format="%,d"),
+            "승인 수량": st.column_config.NumberColumn(format="%,d"),
+            "입고 수량": st.column_config.NumberColumn(format="%,d"),
+        },
+    )
+    out = io.BytesIO()
+    table.to_excel(out, index=False, sheet_name="재고이관 내역")
+    st.download_button(
+        "엑셀 다운로드", out.getvalue(),
+        file_name=f"재고이관_내역_{start:%Y%m%d}_{end:%Y%m%d}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        icon=":material/download:", key="trs_download",
+    )
+
+
 def _incoming_qty_by_sku():
     """{SKU(대문자): 국내 입고 예정 수량} — 검색 결과에 입고 예정을 같이 보여주기 위함."""
     try:
@@ -329,6 +497,9 @@ def render(ctx):
                     st.markdown("**이동중**")
                     for _, r in all_in_transit.iterrows():
                         render_in_transit_request_row(r, data, admin_tr_name, key_prefix="all_", allow_revert=True)
+
+    with st.expander("📊 재고이관 건수·내역", icon=":material/bar_chart:"):
+        _render_transfer_stats(my_login_camp)
 
     # 거절 분석은 조회 전용이라 물류팀(물류창고 로그인)에도 보여준다.
     if auth["role"] == "admin" or my_login_camp == "물류창고":
