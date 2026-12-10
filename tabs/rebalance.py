@@ -78,6 +78,20 @@ def _render_reject_analysis(data):
     track, weekly, last_wk, stock_hist = build_tracking(rej, lambda camp, code: stock.get((camp, code), 0))
 
     st.markdown("**거절 품목 사용량 추적 (거절한 캠프 기준)**")
+    track["품목"] = track["품목명"].fillna("") + " (" + track["SKU"] + ")"
+    camp_order = track.groupby("거절한 캠프")["거절 횟수"].sum().sort_values(ascending=False).index.tolist()
+    f1, f2 = st.columns([1, 2])
+    sel_camps = f1.multiselect("거절한 캠프", camp_order, key="rej_f_camps", placeholder="전체 (거절 많은 순)")
+    item_pool = track[track["거절한 캠프"].isin(sel_camps)] if sel_camps else track
+    sel_items = f2.multiselect("품목·SKU", sorted(item_pool["품목"].unique()), key="rej_f_items",
+                               placeholder="품목명이나 SKU로 검색")
+    if sel_camps:
+        track = track[track["거절한 캠프"].isin(sel_camps)]
+    if sel_items:
+        track = track[track["품목"].isin(sel_items)]
+    if track.empty:
+        st.caption("조건에 맞는 거절 품목이 없어요.")
+        return
     if last_wk is not None:
         st.caption(
             f"사용량 데이터는 {last_wk:%Y-%m-%d} 시작 주까지 있어요. 이후 주는 사용량 엑셀을 올리면 채워져요. "
@@ -85,7 +99,7 @@ def _render_reject_analysis(data):
         )
     track = track.sort_values(["거절 횟수", "거절 수량"], ascending=False)
     st.dataframe(
-        track,
+        track.drop(columns=["품목"]),
         hide_index=True,
         column_config={
             "거절 수량": st.column_config.NumberColumn(format="%,d개"),
@@ -104,10 +118,15 @@ def _render_reject_analysis(data):
         "거절일 재고는 거절일 당일 또는 그 전 마지막 주간 재고 기록(재고 기준일) 수량이에요."
     )
 
-    _render_weekly_matrix(track, weekly, last_wk, stock_hist)
+    _render_weekly_matrix(track.drop(columns=["품목"]), weekly, last_wk, stock_hist)
 
-    labels = {f"{r['거절한 캠프']} · {r['품목명']} ({r['SKU']})": r for _, r in track.iterrows()}
-    picked = labels[st.selectbox("주간 사용량을 볼 품목", list(labels.keys()), key="reject_track_pick")]
+    st.markdown("**품목별 주간 사용량·재고 그래프**")
+    g1, g2 = st.columns([1, 2])
+    chart_camps = [c for c in camp_order if c in set(track["거절한 캠프"])]
+    pick_camp = g1.selectbox("캠프", chart_camps, key="rej_g_camp")
+    camp_rows = track[track["거절한 캠프"] == pick_camp]
+    pick_item = g2.selectbox("품목", camp_rows["품목"].tolist(), key="rej_g_item")
+    picked = camp_rows[camp_rows["품목"] == pick_item].iloc[0]
     w0 = week_start_of(picked["최초 거절일"])
     stock_dates = stock_hist[0]
     last_stock_wk = week_start_of(stock_dates[-1] - timedelta(days=1)) if stock_dates else w0
