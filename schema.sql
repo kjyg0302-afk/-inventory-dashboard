@@ -348,6 +348,32 @@ create table if not exists purchase_receipts (
 );
 create index if not exists idx_purchase_receipts_line on purchase_receipts (line_id);
 
+-- 입고 예정 (2026-12-11). PI(선적) × 품목 × 수량 × 예정일. PO 한 줄이 여러 PI로 나뉘어 올 수 있어
+-- PO 줄(purchase_lines)과 따로 둔다. '입고 확인'하면 purchase_receipts(source='app')에 입고를 남기고
+-- receipt_id로 묶는다 (확인 취소 때 그 입고 기록을 지운다). 미입고 현황의 예상 입고일은 이 표를 먼저 본다.
+create table if not exists inbound_schedule (
+    id bigserial primary key,
+    pi_no text not null,
+    po_no text,
+    line_id bigint references purchase_lines(id) on delete set null,
+    mfr_pn text,                                  -- PI에 적힌 제조사 PN
+    item_name text,
+    qty numeric not null,                         -- 이번 PI 수량
+    eta_on date,                                  -- 입고 예정일
+    pay_status text,                              -- 지급 완료 / 지급 예정
+    status text not null default 'scheduled',     -- scheduled / received
+    received_qty numeric,
+    received_on date,
+    received_by text,
+    receipt_id bigint,
+    note text,
+    created_by text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+create index if not exists idx_inbound_schedule_line on inbound_schedule (line_id);
+create index if not exists idx_inbound_schedule_pi on inbound_schedule (pi_no);
+
 -- 입고검사 (2026-11). 킥보드·자전거 본체를 QR(시리얼 번호)로 한 대씩 검사한다 (inspection.py).
 -- 검사 건 = 입고 리스트 한 묶음. 구매 줄(line_id)과 연결하면 OK 한 대마다 purchase_receipts에 입고 1개를 남긴다.
 create table if not exists inspection_batches (

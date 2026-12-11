@@ -105,7 +105,7 @@ def _render_open(lines, today):
         table = _line_table(t, [("경과일", "PO 후 경과일"), ("overdue", "입고 지연")])
         st.dataframe(table, hide_index=True, width="stretch")
         st.caption(
-            "예상 입고일은 계약 납기가 있으면 그 날짜, 없으면 PO 승인일 + 3.5개월이에요. "
+            "예상 입고일은 미입고 현황 > 입고 예정(PI)에 등록된 날짜가 있으면 그 날짜, 없으면 계약 납기, 그것도 없으면 PO 승인일 + 3.5개월이에요. "
             "상태 '생산 중'은 엑셀에 적혀 있던 진행 상태예요. 입고를 등록하면 수량 기준으로 바뀌어요."
         )
 

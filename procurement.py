@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from db import get_db_connection
 from formatting import KST
+from inbound_schedule import open_eta_by_line
 
 # 국내 창고 입고분만 "현재고 + 입고예정"에 넣는다 (태국·LA·MEMPHIS… 해외 거점 입고는 제외).
 DOMESTIC_PATTERN = "대구|한국"
@@ -59,7 +60,11 @@ def load_purchase_lines():
         df[col] = pd.to_datetime(df[col], errors="coerce")
     df["lead_days"] = (df["last_received_on"] - df["po_approved_on"]).dt.days.where(df["status"] == STATUS_DONE)
     today = pd.Timestamp(datetime.now(KST).date())
-    df["expected_on"] = df["contract_due"].fillna(df["po_approved_on"] + DEFAULT_LEAD)
+    # 예상 입고일: 입고 예정(PI)에 잡힌 가장 이른 날짜 → 계약 납기 → PO 승인일 + 3.5개월
+    eta = open_eta_by_line().rename(columns={"line_id": "id", "eta_on": "sched_eta", "pi_nos": "sched_pi"})
+    df = df.merge(eta, on="id", how="left")
+    df["sched_eta"] = pd.to_datetime(df["sched_eta"], errors="coerce")  # 예정이 없으면 빈 object 칸이라 날짜로 맞춘다
+    df["expected_on"] = df["sched_eta"].fillna(df["contract_due"]).fillna(df["po_approved_on"] + DEFAULT_LEAD)
     df["overdue"] = (df["open_qty"] > 0) & df["expected_on"].notna() & (df["expected_on"] < today)
     df["po_year"] = df["po_approved_on"].dt.year.astype("Int64")
     df["domestic"] = df["destination"].fillna("").str.contains(DOMESTIC_PATTERN)

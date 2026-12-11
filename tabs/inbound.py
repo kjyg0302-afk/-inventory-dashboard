@@ -1,9 +1,11 @@
-"""미입고 현황 탭 — 물류팀용 조회 전용. 구매 단가·금액은 보여주지 않는다 (구매·PO 관리 탭과 권한을 나눈 이유)."""
+"""미입고 현황 탭 — 물류팀용. 구매 단가·금액은 보여주지 않는다 (구매·PO 관리 탭과 권한을 나눈 이유).
+하위 화면: 미입고 현황(PO 줄 기준 조회) / 입고 예정(PI 단위 예정·입고 확인, tabs/inbound_schedule_view.py)."""
 
 import streamlit as st
 
 from boxhero import get_boxhero_token, fetch_boxhero_items
 from procurement import load_purchase_lines
+from tabs.inbound_schedule_view import render_schedule
 
 QTY_FORMAT = st.column_config.NumberColumn(format="%,d개")
 
@@ -36,6 +38,13 @@ def render_domestic_stock(open_lines, expanded=False):
 
 
 def render(ctx):
+    views = {"open": ":material/pending_actions: 미입고 현황", "schedule": ":material/event_upcoming: 입고 예정 (PI)"}
+    view = st.segmented_control("미입고 화면", list(views), format_func=views.get, default="open",
+                                key="inbound_view", label_visibility="collapsed") or "open"
+    if view == "schedule":
+        render_schedule(ctx)
+        return
+
     lines = load_purchase_lines()
     open_lines = lines[lines["open_qty"] > 0]
     if open_lines.empty:
@@ -69,7 +78,8 @@ def render(ctx):
         sel = sel.sort_values(["overdue", "expected_on"], ascending=[False, True])
         cols = {
             "po_no": "PO", "sku": "SKU", "item_name": "품명", "supplier": "공급사", "qty": "발주", "received_qty": "입고",
-            "open_qty": "미입고", "po_approved_on": "PO 승인일", "expected_on": "예상 입고일", "destination": "입고처",
+            "open_qty": "미입고", "po_approved_on": "PO 승인일", "expected_on": "예상 입고일", "sched_pi": "입고 예정 PI",
+            "destination": "입고처",
             "status": "상태", "overdue": "입고 지연",
         }
         table = sel[list(cols)].rename(columns=cols)
@@ -81,7 +91,7 @@ def render(ctx):
         )
         st.caption(
             f"{len(sel):,}줄 · {sel['open_qty'].sum():,.0f}개. "
-            "예상 입고일은 계약 납기가 있으면 그 날짜, 없으면 PO 승인일 + 3.5개월이에요. "
+            "예상 입고일은 '입고 예정 (PI)'에 등록된 날짜가 있으면 그 날짜, 없으면 계약 납기, 그것도 없으면 PO 승인일 + 3.5개월이에요. "
             "둘 다 없으면 비어 있어요. 입고 등록은 구매·PO 관리 탭에서 해요."
         )
 
