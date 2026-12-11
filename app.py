@@ -20,6 +20,7 @@ from parsing import (
 from tableau import get_tableau_config, fetch_tableau_inventory
 from auth import (
     EXTRA_CAMP_ACCOUNTS,
+    FRANCHISE_ACCOUNT,
     verify_password,
     list_camp_credential_names,
     get_camp_password_hash,
@@ -133,11 +134,11 @@ def render_login():
         unsafe_allow_html=True,
     )
     login_mode = st.radio(
-        "로그인 방식", ["캠프로 로그인", "물류창고로 로그인", "관리자로 로그인"], horizontal=True
+        "로그인 방식", ["캠프로 로그인", "물류창고로 로그인", "가맹점으로 로그인", "관리자로 로그인"], horizontal=True
     )
     with st.form("login_form"):
         if login_mode == "캠프로 로그인":
-            camps = [c for c in list_camp_credential_names() if c != "물류창고"]
+            camps = [c for c in list_camp_credential_names() if c not in ("물류창고", FRANCHISE_ACCOUNT)]
             camp = st.selectbox("캠프", camps) if camps else None
             pin = st.text_input("비밀번호", type="password")
             submitted = st.form_submit_button("로그인", type="primary", icon=":material/login:")
@@ -155,6 +156,16 @@ def render_login():
             if submitted:
                 if verify_password(pin, get_camp_password_hash("물류창고")):
                     st.session_state["auth"] = {"role": "camp", "camp": "물류창고"}
+                    st.rerun()
+                else:
+                    st.error("비밀번호가 올바르지 않습니다.", icon=":material/error:")
+        elif login_mode == "가맹점으로 로그인":
+            pin = st.text_input("비밀번호", type="password")
+            submitted = st.form_submit_button("로그인", type="primary", icon=":material/login:")
+            if submitted:
+                pw_hash = get_camp_password_hash(FRANCHISE_ACCOUNT)
+                if pw_hash and verify_password(pin, pw_hash):
+                    st.session_state["auth"] = {"role": "camp", "camp": FRANCHISE_ACCOUNT}
                     st.rerun()
                 else:
                     st.error("비밀번호가 올바르지 않습니다.", icon=":material/error:")
@@ -209,86 +220,90 @@ with col_title:
         unsafe_allow_html=True,
     )
     updated = data["updatedAt"][:16].replace("T", " ") if data else "-"
-    st.caption(f"전 캠프 재고 데이터 · 마지막 업데이트 {updated}")
+    if st.session_state["auth"].get("camp") != FRANCHISE_ACCOUNT:
+        st.caption(f"전 캠프 재고 데이터 · 마지막 업데이트 {updated}")
 
-with col_upload1:
-    inv_file = st.file_uploader("재고 엑셀로 갱신", type=["xlsx", "xls"], key="inv_upload")
-    # file_uploader는 업로드된 파일을 계속 들고 있어서, 다른 상호작용으로 스크립트가
-    # 재실행될 때마다 이 블록이 다시 돌지 않도록 이미 처리한 파일인지 확인한다.
-    if inv_file is not None and st.session_state.get("_inv_file_id") != inv_file.file_id:
-        try:
-            parsed = parse_inventory_excel(inv_file)
-            parsed = apply_boxhero_names_to_inventory(parsed)
-            backup_data_before_overwrite("inventory", "재고 엑셀 업로드")
-            save_data("inventory", parsed)
-            data = parsed
-            st.session_state["_inv_file_id"] = inv_file.file_id
-            st.success(f"업데이트 완료 · 품목 {len(parsed['items']):,}개 · 캠프 {len(parsed['campsOrder'])}곳", icon=":material/check_circle:")
-        except Exception as e:
-            st.error(f"파일을 읽는 중 문제가 발생했습니다: {e}", icon=":material/error:")
-
-    if get_tableau_config():
-        if st.button("태블로에서 바로 동기화", icon=":material/sync:", key="tableau_sync_btn"):
+# 가맹점 계정(외부)은 수요조사만 쓰므로 데이터 갱신 버튼·기준 안내를 숨긴다.
+_is_franchise = st.session_state["auth"].get("camp") == FRANCHISE_ACCOUNT
+if not _is_franchise:
+    with col_upload1:
+        inv_file = st.file_uploader("재고 엑셀로 갱신", type=["xlsx", "xls"], key="inv_upload")
+        # file_uploader는 업로드된 파일을 계속 들고 있어서, 다른 상호작용으로 스크립트가
+        # 재실행될 때마다 이 블록이 다시 돌지 않도록 이미 처리한 파일인지 확인한다.
+        if inv_file is not None and st.session_state.get("_inv_file_id") != inv_file.file_id:
             try:
-                with st.spinner("태블로에서 재고 데이터를 받아오는 중이에요..."):
-                    parsed = fetch_tableau_inventory()
+                parsed = parse_inventory_excel(inv_file)
                 parsed = apply_boxhero_names_to_inventory(parsed)
-                backup_data_before_overwrite("inventory", "태블로 동기화")
+                backup_data_before_overwrite("inventory", "재고 엑셀 업로드")
                 save_data("inventory", parsed)
                 data = parsed
-                st.success(f"동기화 완료 · 품목 {len(parsed['items']):,}개 · 캠프 {len(parsed['campsOrder'])}곳", icon=":material/check_circle:")
+                st.session_state["_inv_file_id"] = inv_file.file_id
+                st.success(f"업데이트 완료 · 품목 {len(parsed['items']):,}개 · 캠프 {len(parsed['campsOrder'])}곳", icon=":material/check_circle:")
             except Exception as e:
-                st.error(f"태블로 동기화 중 문제가 발생했습니다: {e}", icon=":material/error:")
+                st.error(f"파일을 읽는 중 문제가 발생했습니다: {e}", icon=":material/error:")
 
-with col_upload2:
-    usage_file = st.file_uploader(
-        "사용량 데이터 갱신 (엑셀 또는 JSON)", type=["xlsx", "xls", "json"], key="usage_upload"
-    )
-    if usage_file is not None and st.session_state.get("_usage_file_id") != usage_file.file_id:
-        try:
-            report = None
-            with st.spinner("사용량 데이터를 처리하는 중이에요... (대용량 엑셀은 시간이 걸릴 수 있어요)"):
-                if usage_file.name.lower().endswith(".json"):
-                    parsed_usage = json.load(usage_file)
-                    if "items" not in parsed_usage:
-                        raise ValueError("사용량 JSON 형식이 올바르지 않습니다.")
-                    parsed_usage, _ = apply_boxhero_names_to_usage(parsed_usage)
-                    backup_data_before_overwrite("usage", "사용량 데이터 업로드")
-                    save_data("usage", parsed_usage)
-                else:
-                    preview_cols = set(pd.read_excel(usage_file, nrows=0).columns)
-                    usage_file.seek(0)
-                    if {"상태", "수량", "부품계"} <= preview_cols:
-                        # 정비 원본: 날짜 단위로 로우데이터 교체 → 주간 합계·요약 재계산
-                        uploader = (st.session_state.get("auth") or {}).get("camp") or "관리자"
-                        report = ingest_raw_usage(usage_file, usage_file.name, uploader, usage_file.size)
-                        parsed_usage = report["summary"]
+        if get_tableau_config():
+            if st.button("태블로에서 바로 동기화", icon=":material/sync:", key="tableau_sync_btn"):
+                try:
+                    with st.spinner("태블로에서 재고 데이터를 받아오는 중이에요..."):
+                        parsed = fetch_tableau_inventory()
+                    parsed = apply_boxhero_names_to_inventory(parsed)
+                    backup_data_before_overwrite("inventory", "태블로 동기화")
+                    save_data("inventory", parsed)
+                    data = parsed
+                    st.success(f"동기화 완료 · 품목 {len(parsed['items']):,}개 · 캠프 {len(parsed['campsOrder'])}곳", icon=":material/check_circle:")
+                except Exception as e:
+                    st.error(f"태블로 동기화 중 문제가 발생했습니다: {e}", icon=":material/error:")
+
+    with col_upload2:
+        usage_file = st.file_uploader(
+            "사용량 데이터 갱신 (엑셀 또는 JSON)", type=["xlsx", "xls", "json"], key="usage_upload"
+        )
+        if usage_file is not None and st.session_state.get("_usage_file_id") != usage_file.file_id:
+            try:
+                report = None
+                with st.spinner("사용량 데이터를 처리하는 중이에요... (대용량 엑셀은 시간이 걸릴 수 있어요)"):
+                    if usage_file.name.lower().endswith(".json"):
+                        parsed_usage = json.load(usage_file)
+                        if "items" not in parsed_usage:
+                            raise ValueError("사용량 JSON 형식이 올바르지 않습니다.")
+                        parsed_usage, _ = apply_boxhero_names_to_usage(parsed_usage)
+                        backup_data_before_overwrite("usage", "사용량 데이터 업로드")
+                        save_data("usage", parsed_usage)
                     else:
-                        # 예전 태블로 피벗 양식: 주 단위 합계만 교체하고 요약은 DB 전체로 재계산
-                        facts_df = parse_usage_excel(usage_file).pop("facts")
-                        _, facts_df = apply_boxhero_names_to_usage({}, facts_df)
-                        save_usage_facts(facts_df)
-                        parsed_usage = refresh_usage_summary("사용량 데이터 업로드 (태블로 양식)")
-            usage = parsed_usage
-            st.session_state["_usage_file_id"] = usage_file.file_id
-            if report:
-                st.success(
-                    f"사용량 반영 완료 · 정비완료 {report['date_min']} ~ {report['date_max']} · "
-                    f"{report['dates_replaced']}일치 {report['rows_saved']:,}행 교체",
-                    icon=":material/check_circle:",
-                )
-                if report["skipped"]:
-                    st.warning(
-                        "기존보다 건수가 크게 적어서 교체하지 않은 날짜: "
-                        + ", ".join(f"{s['date']}({s['new']}건, 기존 {s['existing']}건)" for s in report["skipped"]),
-                        icon=":material/warning:",
+                        preview_cols = set(pd.read_excel(usage_file, nrows=0).columns)
+                        usage_file.seek(0)
+                        if {"상태", "수량", "부품계"} <= preview_cols:
+                            # 정비 원본: 날짜 단위로 로우데이터 교체 → 주간 합계·요약 재계산
+                            uploader = (st.session_state.get("auth") or {}).get("camp") or "관리자"
+                            report = ingest_raw_usage(usage_file, usage_file.name, uploader, usage_file.size)
+                            parsed_usage = report["summary"]
+                        else:
+                            # 예전 태블로 피벗 양식: 주 단위 합계만 교체하고 요약은 DB 전체로 재계산
+                            facts_df = parse_usage_excel(usage_file).pop("facts")
+                            _, facts_df = apply_boxhero_names_to_usage({}, facts_df)
+                            save_usage_facts(facts_df)
+                            parsed_usage = refresh_usage_summary("사용량 데이터 업로드 (태블로 양식)")
+                usage = parsed_usage
+                st.session_state["_usage_file_id"] = usage_file.file_id
+                if report:
+                    st.success(
+                        f"사용량 반영 완료 · 정비완료 {report['date_min']} ~ {report['date_max']} · "
+                        f"{report['dates_replaced']}일치 {report['rows_saved']:,}행 교체",
+                        icon=":material/check_circle:",
                     )
-            else:
-                st.success(f"사용량 갱신 완료 · 부품 {len(parsed_usage['items']):,}종", icon=":material/check_circle:")
-        except Exception as e:
-            st.error(f"사용량 파일을 읽는 중 문제가 발생했습니다: {e}", icon=":material/error:")
+                    if report["skipped"]:
+                        st.warning(
+                            "기존보다 건수가 크게 적어서 교체하지 않은 날짜: "
+                            + ", ".join(f"{s['date']}({s['new']}건, 기존 {s['existing']}건)" for s in report["skipped"]),
+                            icon=":material/warning:",
+                        )
+                else:
+                    st.success(f"사용량 갱신 완료 · 부품 {len(parsed_usage['items']):,}종", icon=":material/check_circle:")
+            except Exception as e:
+                st.error(f"사용량 파일을 읽는 중 문제가 발생했습니다: {e}", icon=":material/error:")
 
-if usage and usage.get("weekRange"):
+if usage and usage.get("weekRange") and not _is_franchise:
     wr = usage["weekRange"]
     st.info(f"사용량 데이터 기준: {wr['from'][0]}-{wr['from'][1]}주 ~ {wr['to'][0]}-{wr['to'][1]}주 ({wr['count']}주)", icon=":material/insights:")
 
@@ -301,7 +316,7 @@ if not data:
 
 # ---------------- 로그인 상태 / 내 캠프 알림 ----------------
 
-_login_accounts = data["campsOrder"] + EXTRA_CAMP_ACCOUNTS + ["물류창고"]
+_login_accounts = data["campsOrder"] + EXTRA_CAMP_ACCOUNTS + ["물류창고", FRANCHISE_ACCOUNT]
 
 auth = st.session_state["auth"]
 # 캠프로 로그인했을 때만 실제 소속 캠프로 제한한다. 관리자는 "캠프로 보기(my_camp)"를
@@ -556,6 +571,8 @@ if auth["role"] == "admin":
     _visible_tab_keys = [k for k, _ in TAB_DEFS]
 elif auth["camp"] == "물류창고":
     _visible_tab_keys = load_warehouse_tab_permissions()
+elif auth["camp"] == FRANCHISE_ACCOUNT:
+    _visible_tab_keys = ["survey"]  # 가맹점은 우선 수요조사만
 else:
     _visible_tab_keys = load_camp_tab_permissions()
     # 수요조사는 캠프가 직접 입력해야 하는 화면이라 메뉴 권한과 상관없이 항상 보여 준다.
@@ -608,4 +625,5 @@ with st.container(key=f"tab_body_{active_key}"):
     _TAB_RENDERERS[active_key](ctx)
 
 st.divider()
-st.caption("업로드한 데이터는 이 앱에 접속하는 모든 사람에게 공유됩니다. 재고 엑셀/사용량 JSON을 다시 올리면 바로 반영돼요.")
+if not _is_franchise:
+    st.caption("업로드한 데이터는 이 앱에 접속하는 모든 사람에게 공유됩니다. 재고 엑셀/사용량 JSON을 다시 올리면 바로 반영돼요.")

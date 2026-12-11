@@ -77,6 +77,14 @@ def set_survey_weeks(survey_id, weeks):
         s.commit()
 
 
+def set_survey_camps(survey_id, camps):
+    conn = get_db_connection()
+    with conn.session as s:
+        s.execute(text("update demand_surveys set camps = cast(:c as jsonb) where id = :id"),
+                  {"c": json.dumps(list(camps), ensure_ascii=False), "id": int(survey_id)})
+        s.commit()
+
+
 def delete_survey(survey_id):
     conn = get_db_connection()
     with conn.session as s:

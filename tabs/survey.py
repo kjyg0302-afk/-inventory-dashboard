@@ -6,11 +6,11 @@ from datetime import timedelta
 import pandas as pd
 import streamlit as st
 
-from auth import EXTRA_CAMP_ACCOUNTS
+from auth import EXTRA_CAMP_ACCOUNTS, FRANCHISE_ACCOUNT
 from chat_notify import send_camp_chat_notification
 from demand_survey import (
     as_list, create_survey, delete_survey, get_responses, list_open_surveys_for_camp, list_surveys,
-    save_responses, set_survey_status, set_survey_weeks, survey_items, survey_weeks,
+    save_responses, set_survey_camps, set_survey_status, set_survey_weeks, survey_items, survey_weeks,
 )
 from formatting import CHART_MUTED, KST
 
@@ -60,10 +60,15 @@ def _render_fill_form(survey, camp, stock, submitted_by, key_prefix):
             "메모": p.get("memo") or "",
         })
     df = pd.DataFrame(rows)
+    # 재고 데이터가 없는 계정(가맹점·본사 등)은 현재고 칸이 의미 없어 뺀다
+    has_stock = any(k[0] == camp for k in stock)
+    ro_cols = ["품목명", "SKU", "현재고"] if has_stock else ["품목명", "SKU"]
+    if not has_stock:
+        df = df.drop(columns=["현재고"])
     # 입력 칸이 눈에 띄도록 읽기 전용 칸(품목명·SKU·현재고)을 흐리게 칠한다.
     # (Streamlit은 Styler 색을 수정 불가 칸에만 적용한다)
     styled = df.style.set_properties(
-        subset=["품목명", "SKU", "현재고"],
+        subset=ro_cols,
         **{"color": CHART_MUTED, "background-color": "rgba(138, 150, 168, 0.10)"},
     )
     st.caption(":material/edit: **✏️ 표시 칸**을 눌러 숫자를 입력한 뒤 아래 **저장**을 눌러 주세요.")
@@ -72,7 +77,7 @@ def _render_fill_form(survey, camp, stock, submitted_by, key_prefix):
         key=f"{key_prefix}_editor_{sid}_{camp}",
         hide_index=True,
         width="stretch",
-        disabled=["품목명", "SKU", "현재고"],
+        disabled=ro_cols,
         column_config={
             "현재고": st.column_config.NumberColumn("현재고(참고)", format="%d", help="앱에 올라온 캠프 재고 (태블로 동기화 기준)"),
             "정비대기": st.column_config.NumberColumn("✏️ 정비대기", min_value=0, step=1, format="%d",
@@ -119,12 +124,12 @@ def _render_camp(ctx, camp):
 def _render_create(ctx):
     data = ctx.data
     item_opts = {f"{it['n']} ({it['c']})": {"c": it["c"], "n": it["n"]} for it in data["items"]}
-    camp_opts = list(data["campsOrder"]) + list(EXTRA_CAMP_ACCOUNTS)
+    camp_opts = list(data["campsOrder"]) + list(EXTRA_CAMP_ACCOUNTS) + [FRANCHISE_ACCOUNT]
     with st.form("svy_new", border=True):
         title = st.text_input("조사 제목 *", placeholder="예: 12월 2주차 B2 컨트롤러·브레이크 수요조사", max_chars=100)
         picked = st.multiselect("대상 부품 *", list(item_opts), placeholder="품목명이나 SKU로 검색")
-        camps = st.multiselect("대상 캠프", camp_opts, default=list(data["campsOrder"]),
-                               help="기본은 전체 캠프. 일부 캠프만 조사하려면 빼 주세요.")
+        camps = st.multiselect("대상 캠프", camp_opts, default=list(data["campsOrder"]) + [FRANCHISE_ACCOUNT],
+                               help="기본은 전체 캠프 + 가맹점. 일부만 조사하려면 빼 주세요.")
         c0, c1, c2 = st.columns([1, 1, 2])
         weeks = c0.segmented_control("예상 사용량 기간", WEEK_OPTIONS, default=1, format_func=lambda w: f"{w}주치",
                                      help="캠프가 앞으로 몇 주 동안 쓸 수량을 적을지")
@@ -218,7 +223,7 @@ def _render_result(ctx):
     summary = _summary(items, detail, camps, ctx.data, f"{survey_weeks(survey)}주 예상")
     st.markdown("**품목별 합계**")
     st.dataframe(summary, hide_index=True, width="stretch")
-    st.caption(f"부족 = 캠프별로 (정비대기 + {survey_weeks(survey)}주 예상 − 현재고)가 0보다 큰 만큼을 더한 값. "
+    st.caption(f"부족 = 캠프별로 (정비대기 + {survey_weeks(survey)}주 예상 − 현재고)가 0보다 큰 만큼을 더한 값 (가맹점은 재고 데이터가 없어 현재고 0으로 계산). "
                "현재고는 앱의 캠프 재고(태블로 동기화 기준)라, 동기화가 늦으면 실제와 다를 수 있어요.")
 
     st.markdown("**캠프별 응답**")
@@ -266,6 +271,14 @@ def _render_result(ctx):
             st.rerun()
         if not detail.empty:
             st.caption("이미 들어온 응답 수량은 그대로 두고 기간 이름만 바뀌어요. 캠프에 다시 확인을 부탁해 주세요.")
+        all_camps = list(ctx.data["campsOrder"]) + list(EXTRA_CAMP_ACCOUNTS) + [FRANCHISE_ACCOUNT]
+        all_camps += [c for c in camps if c not in all_camps]
+        t1, t2 = st.columns([2, 1], vertical_alignment="bottom")
+        new_camps = t1.multiselect("대상 캠프 바꾸기", all_camps, default=camps, key=f"svy_camps_{sid}")
+        if t2.button("대상 저장", icon=":material/save:", key="svy_camps_save",
+                     disabled=not new_camps or set(new_camps) == set(camps)):
+            set_survey_camps(sid, new_camps)
+            st.rerun()
         if c2.button("삭제", icon=":material/delete:", disabled=not sure, key="svy_delete"):
             delete_survey(sid)
             st.session_state.pop("svy_pick", None)
