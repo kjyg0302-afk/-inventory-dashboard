@@ -5,3 +5,4 @@ data/
 *.xlsx
 *.xls
 plan.md
+logs/
