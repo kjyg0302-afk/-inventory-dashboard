@@ -222,6 +222,34 @@ with col_title:
     if st.session_state["auth"].get("camp") != FRANCHISE_ACCOUNT:
         st.caption(f"전 캠프 재고 데이터 · 마지막 업데이트 {updated}")
 
+BIGQUERY_STALE_HOURS = 24
+
+
+def _render_bigquery_freshness(updated_at):
+    """빅쿼리 반영 시각 안내. PC 자동 반영(06:30·12:30·18:30)이 하루 넘게 멈췄으면 경고한다
+    — 회사 계정 로그인 만료나 PC 꺼짐을 앱에서도 알아챌 수 있게."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    kst = ZoneInfo("Asia/Seoul")
+    try:
+        ts = datetime.fromisoformat(updated_at)  # PC(한국 시각)에서 찍은 시각
+        ts = ts.astimezone(kst) if ts.tzinfo else ts.replace(tzinfo=kst)
+    except (TypeError, ValueError):
+        st.caption(":material/database: 캠프 재고는 빅쿼리(정비 DB) 기준이에요.")
+        return
+    hours = (datetime.now(kst) - ts).total_seconds() / 3600
+    label = ts.strftime("%m/%d %H:%M")
+    if hours > BIGQUERY_STALE_HOURS:
+        st.warning(
+            f"캠프 재고가 {int(hours // 24)}일 넘게 반영되지 않았어요 (마지막 {label}). "
+            "PC 자동 반영이 멈췄을 수 있어요 — 회사 계정 로그인 만료 또는 PC 꺼짐.",
+            icon=":material/schedule:",
+        )
+    else:
+        st.caption(f":material/database: 캠프 재고는 빅쿼리(정비 DB) 기준 · 마지막 반영 {label}")
+
+
 # 가맹점 계정(외부)은 수요조사만 쓰므로 데이터 갱신 버튼·기준 안내를 숨긴다.
 _is_franchise = st.session_state["auth"].get("camp") == FRANCHISE_ACCOUNT
 if not _is_franchise:
@@ -245,7 +273,7 @@ if not _is_franchise:
         # 덮어쓴다. 캠프 재고는 빅쿼리(정비 DB)에서 PC 스크립트로 받는다 — scripts/sync_bigquery_inventory.py.
         # 배포된 앱 서버에서는 빅쿼리에 접속할 수 없다 (외부 호스팅 앱에는 서비스 계정 키를 발급하지 않는 사내 정책).
         if data and data.get("source") == "bigquery":
-            st.caption(":material/database: 캠프 재고는 빅쿼리(정비 DB) 기준이에요.")
+            _render_bigquery_freshness(data["updatedAt"])
 
     with col_upload2:
         usage_file = st.file_uploader(
