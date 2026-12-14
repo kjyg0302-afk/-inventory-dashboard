@@ -17,7 +17,6 @@ from parsing import (
     parse_inventory_excel,
     parse_usage_excel,
 )
-from tableau import get_tableau_config, fetch_tableau_inventory
 from auth import (
     EXTRA_CAMP_ACCOUNTS,
     FRANCHISE_ACCOUNT,
@@ -242,18 +241,11 @@ if not _is_franchise:
             except Exception as e:
                 st.error(f"파일을 읽는 중 문제가 발생했습니다: {e}", icon=":material/error:")
 
-        if get_tableau_config():
-            if st.button("태블로에서 바로 동기화", icon=":material/sync:", key="tableau_sync_btn"):
-                try:
-                    with st.spinner("태블로에서 재고 데이터를 받아오는 중이에요..."):
-                        parsed = fetch_tableau_inventory()
-                    parsed = apply_boxhero_names_to_inventory(parsed)
-                    backup_data_before_overwrite("inventory", "태블로 동기화")
-                    save_data("inventory", parsed)
-                    data = parsed
-                    st.success(f"동기화 완료 · 품목 {len(parsed['items']):,}개 · 캠프 {len(parsed['campsOrder'])}곳", icon=":material/check_circle:")
-                except Exception as e:
-                    st.error(f"태블로 동기화 중 문제가 발생했습니다: {e}", icon=":material/error:")
+        # 태블로 동기화 버튼은 없앴다 (2026-12-14): 태블로 원천(레드시프트)이 12/1 종료돼 누르면 옛 숫자로
+        # 덮어쓴다. 캠프 재고는 빅쿼리(정비 DB)에서 PC 스크립트로 받는다 — scripts/sync_bigquery_inventory.py.
+        # 배포된 앱 서버에서는 빅쿼리에 접속할 수 없다 (외부 호스팅 앱에는 서비스 계정 키를 발급하지 않는 사내 정책).
+        if data and data.get("source") == "bigquery":
+            st.caption(":material/database: 캠프 재고는 빅쿼리(정비 DB) 기준이에요.")
 
     with col_upload2:
         usage_file = st.file_uploader(
