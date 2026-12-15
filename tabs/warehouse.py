@@ -11,8 +11,9 @@ from boxhero import (
     get_boxhero_token,
     fetch_boxhero_locations,
     fetch_boxhero_items,
+    load_in_lines,
     load_out_lines,
-    sync_boxhero_out_tx,
+    sync_boxhero_tx,
     last_out_tx_time,
 )
 from formatting import KST
@@ -157,6 +158,9 @@ def render(ctx):
     )
     st.caption("\"30일 출고\"는 저장된 박스히어로 출고 이력 기준이에요 (아래에서 새 출고분을 가져올 수 있어요).")
 
+    st.divider()
+    _render_tx_search(wh_items)
+    st.divider()
     _render_out_history(wh_items)
     st.divider()
     _render_out_vs_usage(wh_items)
@@ -287,16 +291,7 @@ def _render_out_history(wh_items):
         last_txt = pd.Timestamp(last_t).tz_convert(KST).strftime("%Y-%m-%d %H:%M")
         st.caption(f"저장된 출고 {int(info['n']):,}건 · 가장 최근 출고 {last_txt} (박스히어로 판매가 기준 금액)")
     else:
-        st.caption("아직 저장된 출고 이력이 없어요. 아래 버튼으로 가져와주세요 (처음엔 오래 걸려요).")
-    if st.button("박스히어로에서 새 출고 가져오기", key="sync_out_tx_btn", icon=":material/refresh:"):
-        try:
-            with st.spinner("새로 생긴 출고 건의 품목 상세를 받아오는 중이에요..."):
-                n = sync_boxhero_out_tx()
-        except Exception as e:
-            st.error(f"출고 이력을 가져오는 중 문제가 발생했습니다: {e}", icon=":material/error:")
-        else:
-            st.toast(f"새 출고 {n:,}건을 저장했어요.", icon=":material/check_circle:")
-            st.rerun()
+        st.caption("아직 저장된 출고 이력이 없어요. 위 입출고 내역의 버튼으로 가져와주세요 (처음엔 오래 걸려요).")
 
     period_label = st.segmented_control(
         "기간", list(OUT_PERIODS), default="최근 30일", key="wh_out_period"
@@ -367,3 +362,118 @@ def _render_out_history(wh_items):
                 "출고 수량": st.column_config.NumberColumn(format="%,d개"),
             },
         )
+
+
+def _sync_tx_button(key):
+    if st.button("박스히어로에서 새 입출고 가져오기", key=key, icon=":material/refresh:"):
+        try:
+            with st.spinner("새로 생긴 입고·출고 건의 품목 상세를 받아오는 중이에요..."):
+                n_out, n_in = sync_boxhero_tx()
+        except Exception as e:
+            st.error(f"입출고 이력을 가져오는 중 문제가 발생했습니다: {e}", icon=":material/error:")
+        else:
+            st.toast(f"새 출고 {n_out:,}건 · 입고 {n_in:,}건을 저장했어요.", icon=":material/check_circle:")
+            st.rerun()
+
+
+def _tx_lines(wh_items):
+    """저장된 입고·출고 라인을 합쳐서, 품목명/SKU는 박스히어로 최신 값으로 맞춘다."""
+    frames = []
+    for kind, label in (("in", "입고"), ("out", "출고")):
+        df = (load_in_lines if kind == "in" else load_out_lines)(None).copy()
+        df["구분"] = label
+        frames.append(df)
+    df = pd.concat(frames, ignore_index=True)
+    if df.empty:
+        return df
+    by_id = {it["id"]: it for it in wh_items}
+    df["sku"] = df["item_id"].map(lambda i: by_id.get(i, {}).get("sku")).fillna(df["sku"]).fillna("")
+    df["name"] = df["item_id"].map(lambda i: by_id.get(i, {}).get("name")).fillna(df["name"]).fillna("")
+    df["qty"] = pd.to_numeric(df["qty"], errors="coerce").fillna(0)
+    df["time_kst"] = pd.to_datetime(df["transaction_time"], utc=True).dt.tz_convert(KST)
+    return df
+
+
+def _render_tx_search(wh_items):
+    """창고 입출고 내역을 구분(입고/출고)·기간·품목으로 걸러 본다 (박스히어로 입고/출고 건 기준)."""
+    import io
+    from datetime import timedelta
+
+    st.subheader("입출고 내역 (품목별 조회)")
+    info_in, info_out = last_out_tx_time("in"), last_out_tx_time("out")
+    st.caption(
+        f"박스히어로 입고 {int(info_in['n']):,}건 · 출고 {int(info_out['n']):,}건 저장됨. "
+        "새 건은 아래 버튼으로 가져와요."
+    )
+    _sync_tx_button("sync_tx_btn_search")
+
+    df = _tx_lines(wh_items)
+    if df.empty:
+        st.caption("저장된 입출고 이력이 없어요.")
+        return
+
+    today = pd.Timestamp.now(tz=KST).date()
+    c1, c2 = st.columns([1, 2])
+    st.session_state.setdefault("wh_tx_kind", "전체")
+    kind = c1.segmented_control("구분", ["전체", "입고", "출고"], key="wh_tx_kind") or "전체"
+    period = c2.date_input(
+        "기간", value=(today - timedelta(days=30), today), max_value=today, key="wh_tx_period", format="YYYY-MM-DD",
+    )
+    # 달력에서 시작일만 고른 상태면 그 하루만 본다.
+    if not isinstance(period, (tuple, list)):
+        period = (period,)
+    start, end = period[0], period[-1]
+
+    d = df[(df["time_kst"].dt.date >= start) & (df["time_kst"].dt.date <= end)]
+    if kind != "전체":
+        d = d[d["구분"] == kind]
+
+    labels = (d["name"] + " (" + d["sku"] + ")").drop_duplicates().sort_values().tolist()
+    f1, f2 = st.columns([2, 1])
+    picked = f1.multiselect("품목", labels, key="wh_tx_items", placeholder="전체 품목 (이름·SKU로 검색)")
+    q = f2.text_input("거래처·메모 검색", key="wh_tx_q", placeholder="예: SEGWAY, #12월1차")
+    if picked:
+        d = d[(d["name"] + " (" + d["sku"] + ")").isin(picked)]
+    if q:
+        d = d[d["partner"].fillna("").str.contains(q, case=False, regex=False)
+              | d["memo"].fillna("").str.contains(q, case=False, regex=False)]
+
+    in_q = d.loc[d["구분"] == "입고", "qty"].sum()
+    out_q = d.loc[d["구분"] == "출고", "qty"].sum()
+    k1, k2, k3 = st.columns(3)
+    k1.metric("입고 수량", f"{fmt_int(in_q)}개", border=True)
+    k2.metric("출고 수량", f"{fmt_int(out_q)}개", border=True)
+    k3.metric("건수", f"입고 {d.loc[d['구분'] == '입고', 'tx_id'].nunique():,} · 출고 {d.loc[d['구분'] == '출고', 'tx_id'].nunique():,}", border=True)
+    if d.empty:
+        st.caption("조건에 맞는 입출고가 없어요.")
+        return
+
+    stock_by_sku = {it.get("sku"): it.get("quantity", 0) for it in wh_items}
+    items = d.pivot_table(index=["name", "sku"], columns="구분", values="qty", aggfunc="sum", fill_value=0)
+    items = items.reindex(columns=["입고", "출고"], fill_value=0).reset_index()
+    items["현재 창고 재고"] = items["sku"].map(stock_by_sku).fillna(0)
+    items = items.rename(columns={"name": "품목명", "sku": "SKU"}).sort_values(["입고", "출고"], ascending=False)
+    qty_col = st.column_config.NumberColumn(format="%,d개")
+    st.markdown(f"**품목별 합계** · {len(items):,}개 품목")
+    st.dataframe(items, hide_index=True, width="stretch",
+                 column_config={"입고": qty_col, "출고": qty_col, "현재 창고 재고": qty_col})
+
+    lines = d.sort_values("time_kst", ascending=False)
+    lines = pd.DataFrame({
+        "일시": lines["time_kst"].dt.strftime("%Y-%m-%d %H:%M"),
+        "구분": lines["구분"],
+        "품목명": lines["name"],
+        "SKU": lines["sku"],
+        "수량": lines["qty"],
+        "거래처": lines["partner"].fillna(""),
+        "메모": lines["memo"].fillna("").str.replace("\n", " ", regex=False),
+    })
+    st.markdown(f"**건별 내역** · {len(lines):,}줄 (최신순)")
+    st.dataframe(lines, hide_index=True, width="stretch", column_config={"수량": qty_col})
+
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf) as w:
+        items.to_excel(w, sheet_name="품목별 합계", index=False)
+        lines.to_excel(w, sheet_name="건별 내역", index=False)
+    st.download_button("엑셀 다운로드", buf.getvalue(), icon=":material/download:", key="wh_tx_download",
+                       file_name=f"창고_입출고_{kind}_{start}_{end}.xlsx")

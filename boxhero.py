@@ -1,5 +1,5 @@
 """박스히어로(물류창고) 연동.
-박스히어로는 캠프와는 별개인 물류창고 시스템. 재고 수량/출고 이력만 제공한다."""
+박스히어로는 캠프와는 별개인 물류창고 시스템. 재고 수량/입고·출고 이력을 제공한다."""
 
 import json
 import threading
@@ -141,28 +141,37 @@ def _fetch_tx_details(tx_ids, token, workers=6):
         return dict(ex.map(get, tx_ids))
 
 
-def _load_cached_out_tx(tx_ids):
-    """DB에 저장해둔 출고 건 상세 {tx_id: (revision, lines)}."""
+# 입고/출고 건 저장 표. kind는 이 두 값만 허용한다 (표 이름을 SQL에 넣으므로 화이트리스트).
+TX_TABLES = {"out": "boxhero_out_tx", "in": "boxhero_in_tx"}
+
+
+def _tx_table(kind):
+    return TX_TABLES[kind]
+
+
+def _load_cached_out_tx(tx_ids, kind="out"):
+    """DB에 저장해둔 입고/출고 건 상세 {tx_id: (revision, lines)}."""
     if not tx_ids:
         return {}
     conn = get_db_connection()
     df = conn.query(
-        "select tx_id, revision, lines from boxhero_out_tx where tx_id = any(:ids)",
+        f"select tx_id, revision, lines from {_tx_table(kind)} where tx_id = any(:ids)",
         params={"ids": list(tx_ids)},
         ttl=0,
     )
     return {int(r.tx_id): (r.revision, r.lines) for r in df.itertuples()}
 
 
-def _save_out_tx(rows):
+def _save_out_tx(rows, kind="out"):
     conn = get_db_connection()
     engine = conn.session.get_bind()
+    table = _tx_table(kind)
     with engine.begin() as c:
         for row in rows:
             c.execute(
                 text(
-                    """
-                    insert into boxhero_out_tx (tx_id, revision, transaction_time, memo, partner, lines)
+                    f"""
+                    insert into {table} (tx_id, revision, transaction_time, memo, partner, lines)
                     values (:tx_id, :revision, :transaction_time, :memo, :partner, CAST(:lines AS jsonb))
                     on conflict (tx_id) do update set revision = excluded.revision, memo = excluded.memo,
                         partner = excluded.partner, lines = excluded.lines, fetched_at = now()
@@ -172,10 +181,11 @@ def _save_out_tx(rows):
             )
 
 
-def list_out_summaries(since=None, max_pages=500):
-    """출고 목록(품목 정보 없음)을 최신순으로. since(datetime, UTC)보다 오래된 건을 만나면 멈춘다."""
+def list_out_summaries(since=None, max_pages=500, kind="out"):
+    """입고/출고 목록(품목 정보 없음)을 최신순으로. since(datetime, UTC)보다 오래된 건을 만나면 멈춘다."""
+    _tx_table(kind)
     summaries = []
-    params = {"type": "out", "limit": 100}
+    params = {"type": kind, "limit": 100}
     for _ in range(max_pages):
         data = boxhero_get("/transactions", params)
         stopped = False
@@ -211,42 +221,45 @@ def _tx_row(tx, detail):
     }
 
 
-def store_out_tx_details(summaries, batch=50, progress=None):
-    """아직 저장 안 됐거나 revision이 바뀐 출고 건만 상세를 받아 boxhero_out_tx에 저장.
+def store_out_tx_details(summaries, batch=50, progress=None, kind="out"):
+    """아직 저장 안 됐거나 revision이 바뀐 건만 상세를 받아 저장.
     batch건씩 받아서 바로 저장하므로 중간에 끊겨도 받은 만큼은 남는다. 반환: 새로 저장한 건수."""
-    cached = _load_cached_out_tx([tx["id"] for tx in summaries])
+    cached = _load_cached_out_tx([tx["id"] for tx in summaries], kind)
     need = [tx for tx in summaries if tx["id"] not in cached or cached[tx["id"]][0] != tx.get("revision")]
     token = get_boxhero_token()
     for start in range(0, len(need), batch):
         chunk = need[start:start + batch]
         details = _fetch_tx_details([tx["id"] for tx in chunk], token)
-        _save_out_tx([_tx_row(tx, details[tx["id"]]) for tx in chunk])
+        _save_out_tx([_tx_row(tx, details[tx["id"]]) for tx in chunk], kind)
         if progress:
             progress(start + len(chunk), len(need))
     return len(need)
 
 
-def sync_boxhero_out_tx(recheck_days=7):
-    """마지막으로 저장된 출고 이후의 새 출고 건만 받아 저장 (최근 recheck_days일은 수정됐을 수
+def sync_boxhero_out_tx(recheck_days=7, kind="out", progress=None):
+    """마지막으로 저장된 건 이후의 새 입고/출고 건만 받아 저장 (최근 recheck_days일은 수정됐을 수
     있어서 revision을 다시 확인). 저장된 게 하나도 없으면 전체 이력을 받는다 — 오래 걸림."""
     conn = get_db_connection()
-    latest = conn.query("select max(transaction_time) as t from boxhero_out_tx", ttl=0).iloc[0]["t"]
+    latest = conn.query(f"select max(transaction_time) as t from {_tx_table(kind)}", ttl=0).iloc[0]["t"]
     since = None if latest is None or pd.isna(latest) else latest.to_pydatetime() - timedelta(days=recheck_days)
-    n = store_out_tx_details(list_out_summaries(since=since))
+    n = store_out_tx_details(list_out_summaries(since=since, kind=kind), progress=progress, kind=kind)
     load_out_lines.clear()
+    load_in_lines.clear()
     return n
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def load_out_lines(days=None):
-    """저장된 출고 이력을 품목 라인 단위 DataFrame으로 (days=None이면 전체).
-    columns: tx_id, transaction_time, memo, partner, item_id, sku, name, qty"""
+def sync_boxhero_tx():
+    """입고와 출고를 둘 다 새로 받는다. 반환: (새 출고 건수, 새 입고 건수)."""
+    return sync_boxhero_out_tx(kind="out"), sync_boxhero_out_tx(kind="in")
+
+
+def _load_lines(table, days):
     conn = get_db_connection()
     if days is None:
-        df = conn.query("select tx_id, transaction_time, memo, partner, lines from boxhero_out_tx", ttl=0)
+        df = conn.query(f"select tx_id, transaction_time, memo, partner, lines from {table}", ttl=0)
     else:
         df = conn.query(
-            "select tx_id, transaction_time, memo, partner, lines from boxhero_out_tx "
+            f"select tx_id, transaction_time, memo, partner, lines from {table} "
             "where transaction_time >= now() - make_interval(days => :d)",
             params={"d": int(days)},
             ttl=0,
@@ -260,6 +273,21 @@ def load_out_lines(days=None):
     return out[cols]
 
 
-def last_out_tx_time():
+@st.cache_data(ttl=300, show_spinner=False)
+def load_out_lines(days=None):
+    """저장된 출고 이력을 품목 라인 단위 DataFrame으로 (days=None이면 전체).
+    columns: tx_id, transaction_time, memo, partner, item_id, sku, name, qty"""
+    return _load_lines("boxhero_out_tx", days)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_in_lines(days=None):
+    """저장된 입고 이력 (load_out_lines와 같은 형식)."""
+    return _load_lines("boxhero_in_tx", days)
+
+
+def last_out_tx_time(kind="out"):
     conn = get_db_connection()
-    return conn.query("select max(transaction_time) as t, count(*) as n from boxhero_out_tx", ttl=0).iloc[0]
+    return conn.query(
+        f"select max(transaction_time) as t, count(*) as n from {_tx_table(kind)}", ttl=0
+    ).iloc[0]

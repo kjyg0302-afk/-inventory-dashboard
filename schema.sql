@@ -82,6 +82,19 @@ create table if not exists boxhero_out_tx (
 
 create index if not exists idx_boxhero_out_tx_time on boxhero_out_tx (transaction_time);
 
+-- 박스히어로 입고 건 (2026-12-15). 출고(boxhero_out_tx)와 같은 구조 — 창고 현황의 입출고 내역 필터용.
+create table if not exists boxhero_in_tx (
+    tx_id bigint primary key,
+    revision integer,
+    transaction_time timestamptz not null,
+    memo text,
+    partner text,
+    lines jsonb not null,
+    fetched_at timestamptz not null default now()
+);
+
+create index if not exists idx_boxhero_in_tx_time on boxhero_in_tx (transaction_time);
+
 -- 박스히어로 물류창고 재고 스냅샷 (일별 1건). 박스히어로 API는 현재 시점 재고만 주기 때문에,
 -- 창고 현황 탭을 열 때마다 그날의 스냅샷을 기록해 월별 추이를 쌓아나간다.
 create table if not exists warehouse_snapshots (
