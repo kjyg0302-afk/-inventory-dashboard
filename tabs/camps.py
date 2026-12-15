@@ -4,9 +4,18 @@ import altair as alt
 import streamlit as st
 
 from formatting import ACCENT, CHART_GRID, CHART_MUTED
+from tabs.camp_history import render_history
 
 
 def render(ctx):
+    st.session_state.setdefault("camps_view", "now")
+    view = st.segmented_control(
+        "보기", ["now", "history"], key="camps_view", label_visibility="collapsed",
+        format_func={"now": "지금 재고", "history": "과거 재고 (주간 기록)"}.get,
+    )
+    if view == "history":
+        render_history(ctx)
+        return
     usage = ctx.usage
     camp_weekly_amount = (usage.get("campWeeklyAmount") if usage else None) or {}
     camp_full_df = ctx.camp_df.copy()
